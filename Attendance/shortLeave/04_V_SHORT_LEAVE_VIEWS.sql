@@ -27,6 +27,13 @@ SELECT
         WHEN 'OFFICIAL' THEN 'Official'
         ELSE r.purpose_type
     END AS purpose_type_desc,
+    r.sl_mode,
+    CASE r.sl_mode
+        WHEN 'LATE_IN'   THEN 'Late Coming (সকালে দেরি)'
+        WHEN 'MID_DAY'   THEN 'Mid-Day (অফিস চলাকালীন)'
+        WHEN 'EARLY_OUT' THEN 'Early Out (আগে প্রস্থান)'
+        ELSE r.sl_mode
+    END AS sl_mode_desc,
     r.req_date,
     TO_CHAR(r.req_date, 'DD-Mon-YYYY') AS req_date_char,
     TO_CHAR(r.out_time, 'HH12:MI AM')  AS out_time_char,
@@ -82,6 +89,13 @@ SELECT
     ds.designation AS designation_name,
     r.req_category,
     r.purpose_type,
+    r.sl_mode,
+    CASE r.sl_mode
+        WHEN 'LATE_IN'   THEN 'Late Coming (সকালে দেরি)'
+        WHEN 'MID_DAY'   THEN 'Mid-Day (অফিস চলাকালীন)'
+        WHEN 'EARLY_OUT' THEN 'Early Out (আগে প্রস্থান)'
+        ELSE r.sl_mode
+    END AS sl_mode_desc,
     r.req_date,
     TO_CHAR(r.req_date, 'DD-Mon-YYYY') AS req_date_char,
     TO_CHAR(r.out_time, 'HH12:MI AM')  AS out_time_char,

@@ -55,7 +55,8 @@ BEGIN
         p_transport_mode    => :P486_TRANSPORT_MODE,
         p_is_expense_claim  => NVL(:P486_IS_EXPENSE_CLAIM, 'N'),
         p_estimated_expense => TO_NUMBER(:P486_ESTIMATED_EXPENSE),
-        p_comments          => NULL
+        p_comments          => NULL,
+        p_sl_mode           => NVL(:P486_SL_MODE, 'MID_DAY')
     );
 
     -- 2. If user pressed Apply/Submit/Forward, route to Supervisor RP/HOD

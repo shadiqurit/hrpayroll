@@ -1,5 +1,5 @@
 -- ============================================================================
--- Page 486: Server-side Validation for Monthly Quota (Max 3 Allowed)
+-- Page 486: Server-side Validation for Monthly Quota (Max 3 Allowed) & Time Check
 -- Page Designer -> Validations -> Create Validation
 -- Validation Name: VAL_SHORT_LEAVE_MONTHLY_LIMIT
 -- Type: PL/SQL Function Returning Error Text
@@ -9,7 +9,24 @@
 DECLARE
     l_used       NUMBER;
     l_date       DATE;
+    l_out_time   DATE;
+    l_in_time    DATE;
     l_month_name VARCHAR2(50);
+
+    FUNCTION parse_time(p_dt DATE, p_time_str VARCHAR2) RETURN DATE IS
+        l_dt_str   VARCHAR2(20) := TO_CHAR(p_dt, 'YYYY-MM-DD');
+        l_combined VARCHAR2(100);
+    BEGIN
+        IF TRIM(p_time_str) IS NULL THEN RETURN NULL; END IF;
+        l_combined := l_dt_str || ' ' || TRIM(p_time_str);
+        BEGIN RETURN TO_DATE(l_combined, 'YYYY-MM-DD HH12:MI AM'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN RETURN TO_DATE(l_combined, 'YYYY-MM-DD HH24:MI'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN RETURN TO_DATE(p_time_str, 'DD-MON-YYYY HH12:MI AM'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN RETURN TO_DATE(p_time_str, 'DD-MON-YYYY HH24:MI'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN RETURN TO_DATE(p_time_str, 'YYYY-MM-DD HH12:MI AM'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        BEGIN RETURN TO_DATE(p_time_str, 'YYYY-MM-DD HH24:MI'); EXCEPTION WHEN OTHERS THEN NULL; END;
+        RETURN NULL;
+    END;
 BEGIN
     IF TRIM(:P486_REQ_DATE) IS NULL THEN
         RETURN 'আবেদনের তারিখ প্রদান করুন।';
@@ -27,6 +44,7 @@ BEGIN
     END;
 
     -- Policy Check: Short Leave (Personal) is strictly capped at 3 per month
+    -- Applies to all modes: Late Coming (LATE_IN), Mid-Day (MID_DAY), and Early Out (EARLY_OUT)
     IF :P486_REQ_CATEGORY = 'SHORT_LEAVE' AND :P486_PURPOSE_TYPE = 'PERSONAL' THEN
         l_used := HRMS.fn_get_monthly_sl_count(
             p_empid        => :USER_ID,
@@ -43,11 +61,20 @@ BEGIN
         END IF;
     END IF;
 
-    -- Time sequence check
-    IF :P486_OUT_TIME IS NOT NULL AND :P486_IN_TIME IS NOT NULL THEN
-        IF :P486_IN_TIME <= :P486_OUT_TIME THEN
-            RETURN 'শেষ সময় (To Time) অবশ্যই শুরুর সময় (From Time) থেকে বেশি হতে হবে।';
-        END IF;
+    -- Time format & sequence check (parsed as DATE so AM/PM & 10:00/11:00/01:00 PM compare accurately)
+    IF TRIM(:P486_OUT_TIME) IS NULL OR TRIM(:P486_IN_TIME) IS NULL THEN
+        RETURN 'শুরুর সময় (From Time) এবং শেষ সময় (To Time) উভয়ই প্রদান করুন।';
+    END IF;
+
+    l_out_time := parse_time(l_date, :P486_OUT_TIME);
+    l_in_time  := parse_time(l_date, :P486_IN_TIME);
+
+    IF l_out_time IS NULL OR l_in_time IS NULL THEN
+        RETURN 'সময়ের ফরম্যাট সঠিক নয়। উদাহরণ: 08:00 AM এবং 10:30 AM (অথবা 24-hour ফরম্যাট 08:00, 10:30)।';
+    END IF;
+
+    IF l_in_time <= l_out_time THEN
+        RETURN 'শেষ সময় (To Time) অবশ্যই শুরুর সময় (From Time) থেকে বেশি হতে হবে।';
     END IF;
 
     RETURN NULL;

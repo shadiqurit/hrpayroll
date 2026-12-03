@@ -8,6 +8,7 @@ SELECT
     r.req_no,
     r.req_category_desc                                AS category,
     r.purpose_type_desc                                AS purpose_type,
+    r.sl_mode_desc                                     AS leave_slot,
     r.req_date_char                                    AS leave_date,
     r.out_time_char || ' - ' || r.in_time_char         AS timings,
     r.duration_display                                 AS duration,

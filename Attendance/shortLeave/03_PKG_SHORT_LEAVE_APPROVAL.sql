@@ -24,7 +24,18 @@ IS
         p_transport_mode    IN     VARCHAR2 DEFAULT NULL,
         p_is_expense_claim  IN     VARCHAR2 DEFAULT 'N',
         p_estimated_expense IN     NUMBER   DEFAULT 0,
-        p_comments          IN     VARCHAR2 DEFAULT NULL
+        p_comments          IN     VARCHAR2 DEFAULT NULL,
+        p_sl_mode           IN     VARCHAR2 DEFAULT 'MID_DAY' -- 'LATE_IN', 'MID_DAY', 'EARLY_OUT'
+    );
+
+    -- Helper: Auto-suggest From/To time from ATTENDANCE_DETAILS for LATE_IN / EARLY_OUT
+    PROCEDURE get_default_slot_times
+    (
+        p_empid      IN  NUMBER,
+        p_req_date   IN  DATE,
+        p_sl_mode    IN  VARCHAR2,
+        p_from_time  OUT VARCHAR2,
+        p_to_time    OUT VARCHAR2
     );
 
     -- Submit / Forward to Approval Workflow
@@ -126,16 +137,21 @@ IS
         p_transport_mode    IN     VARCHAR2 DEFAULT NULL,
         p_is_expense_claim  IN     VARCHAR2 DEFAULT 'N',
         p_estimated_expense IN     NUMBER   DEFAULT 0,
-        p_comments          IN     VARCHAR2 DEFAULT NULL
+        p_comments          IN     VARCHAR2 DEFAULT NULL,
+        p_sl_mode           IN     VARCHAR2 DEFAULT 'MID_DAY'
     )
     IS
         l_emp_code VARCHAR2(30);
         l_minutes  NUMBER := 0;
         l_display  VARCHAR2(30);
+        l_sl_mode  VARCHAR2(20) := NVL(UPPER(TRIM(p_sl_mode)), 'MID_DAY');
     BEGIN
         -- Basic validations
         IF p_empid IS NULL THEN
             RAISE_APPLICATION_ERROR(-20851, 'Employee ID is required.');
+        END IF;
+        IF l_sl_mode NOT IN ('LATE_IN', 'MID_DAY', 'EARLY_OUT') THEN
+            RAISE_APPLICATION_ERROR(-20863, 'Invalid short leave slot mode. Use LATE_IN, MID_DAY, or EARLY_OUT.');
         END IF;
         IF p_req_date IS NULL THEN
             RAISE_APPLICATION_ERROR(-20852, 'Leave / Tour Date is required.');
@@ -169,7 +185,7 @@ IS
             -- INSERT NEW DRAFT
             INSERT INTO HRMS.short_leave_tour_req
             (
-                empid, empcode, com_id, req_category, purpose_type,
+                empid, empcode, com_id, req_category, purpose_type, sl_mode,
                 req_date, out_time, in_time, duration_minutes, duration_display,
                 reason_purpose, destination_place, contact_during_abs,
                 transport_mode, is_expense_claim, estimated_expense,
@@ -178,7 +194,7 @@ IS
             )
             VALUES
             (
-                p_empid, l_emp_code, p_company_id, p_req_category, p_purpose_type,
+                p_empid, l_emp_code, p_company_id, p_req_category, p_purpose_type, l_sl_mode,
                 TRUNC(p_req_date), p_out_time, p_in_time, l_minutes, l_display,
                 p_reason, p_destination, p_contact,
                 p_transport_mode, NVL(p_is_expense_claim, 'N'), NVL(p_estimated_expense, 0),
@@ -191,6 +207,7 @@ IS
             UPDATE HRMS.short_leave_tour_req
                SET req_category       = p_req_category,
                    purpose_type       = p_purpose_type,
+                   sl_mode            = l_sl_mode,
                    req_date           = TRUNC(p_req_date),
                    out_time           = p_out_time,
                    in_time            = p_in_time,
@@ -477,6 +494,63 @@ IS
             RAISE_APPLICATION_ERROR(-20862, 'Only Draft applications can be deleted.');
         END IF;
     END delete_draft;
+
+    -- ========================================================================
+    -- 6. GET DEFAULT SLOT TIMES FROM ATTENDANCE_DETAILS
+    --    For LATE_IN: Office Start Time -> Actual Punch In-Time (editable)
+    --    For EARLY_OUT: Actual Punch Out-Time -> Office End Time (editable)
+    -- ========================================================================
+    PROCEDURE get_default_slot_times
+    (
+        p_empid      IN  NUMBER,
+        p_req_date   IN  DATE,
+        p_sl_mode    IN  VARCHAR2,
+        p_from_time  OUT VARCHAR2,
+        p_to_time    OUT VARCHAR2
+    )
+    IS
+        l_shift_start DATE;
+        l_shift_end   DATE;
+        l_actual_in   DATE;
+        l_actual_out  DATE;
+    BEGIN
+        p_from_time := NULL;
+        p_to_time   := NULL;
+
+        IF p_empid IS NULL OR p_req_date IS NULL THEN
+            RETURN;
+        END IF;
+
+        BEGIN
+            SELECT NVL(shift_start_time, regular_in_time),
+                   NVL(shift_end_time, regular_out_time),
+                   in_time,
+                   out_time
+              INTO l_shift_start, l_shift_end, l_actual_in, l_actual_out
+              FROM HRMS.attendance_details
+             WHERE emp_id = p_empid
+               AND TRUNC(attendance_date) = TRUNC(p_req_date)
+               AND ROWNUM = 1;
+        EXCEPTION WHEN NO_DATA_FOUND THEN
+            RETURN;
+        END;
+
+        IF UPPER(TRIM(p_sl_mode)) = 'LATE_IN' THEN
+            IF l_shift_start IS NOT NULL THEN
+                p_from_time := TO_CHAR(l_shift_start, 'HH12:MI AM');
+            END IF;
+            IF l_actual_in IS NOT NULL AND (l_shift_start IS NULL OR l_actual_in > l_shift_start) THEN
+                p_to_time := TO_CHAR(l_actual_in, 'HH12:MI AM');
+            END IF;
+        ELSIF UPPER(TRIM(p_sl_mode)) = 'EARLY_OUT' THEN
+            IF l_actual_out IS NOT NULL AND (l_shift_end IS NULL OR l_actual_out < l_shift_end) THEN
+                p_from_time := TO_CHAR(l_actual_out, 'HH12:MI AM');
+            END IF;
+            IF l_shift_end IS NOT NULL THEN
+                p_to_time := TO_CHAR(l_shift_end, 'HH12:MI AM');
+            END IF;
+        END IF;
+    END get_default_slot_times;
 
 END pkg_short_leave_approval;
 /

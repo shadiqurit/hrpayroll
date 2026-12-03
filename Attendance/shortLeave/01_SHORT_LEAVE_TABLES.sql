@@ -16,11 +16,12 @@ CREATE TABLE HRMS.SHORT_LEAVE_TOUR_REQ
   -- Request Classification
   REQ_CATEGORY        VARCHAR2(20 BYTE)             NOT NULL, -- 'SHORT_LEAVE' or 'SHORT_TOUR'
   PURPOSE_TYPE        VARCHAR2(20 BYTE)             NOT NULL, -- 'PERSONAL' or 'OFFICIAL'
+  SL_MODE             VARCHAR2(20 BYTE) DEFAULT 'MID_DAY' NOT NULL, -- 'LATE_IN', 'MID_DAY', 'EARLY_OUT'
   
   -- Date and Timings
   REQ_DATE            DATE                          NOT NULL, -- Date of Short Leave / Tour
-  OUT_TIME            DATE                          NOT NULL, -- From Time (Date with Time HH24:MI)
-  IN_TIME             DATE                          NOT NULL, -- To Time (Date with Time HH24:MI)
+  OUT_TIME            DATE                          NOT NULL, -- From Time (Office Start Time for LATE_IN, or Leave Start Time)
+  IN_TIME             DATE                          NOT NULL, -- To Time (Arrival/In Time for LATE_IN, or Return/End Time)
   DURATION_MINUTES    NUMBER                        DEFAULT 0, -- Auto-calculated duration in minutes
   DURATION_DISPLAY    VARCHAR2(30 BYTE),            -- E.g. "1 hr 30 mins"
   
@@ -83,6 +84,7 @@ ALTER TABLE HRMS.SHORT_LEAVE_TOUR_REQ ADD (
 ALTER TABLE HRMS.SHORT_LEAVE_TOUR_REQ ADD (
   CONSTRAINT CK_SL_REQ_CATEGORY CHECK (REQ_CATEGORY IN ('SHORT_LEAVE', 'SHORT_TOUR')),
   CONSTRAINT CK_SL_PURPOSE_TYPE CHECK (PURPOSE_TYPE IN ('PERSONAL', 'OFFICIAL')),
+  CONSTRAINT CK_SL_MODE CHECK (SL_MODE IN ('LATE_IN', 'MID_DAY', 'EARLY_OUT')),
   CONSTRAINT CK_SL_REQUEST_STATUS CHECK (REQUEST_STATUS IN ('D', 'F', 'A', 'R', 'C')),
   CONSTRAINT CK_SL_STATUS CHECK (STATUS IN ('D', 'P', 'A', 'R', 'C'))
 );
@@ -91,6 +93,7 @@ ALTER TABLE HRMS.SHORT_LEAVE_TOUR_REQ ADD (
 COMMENT ON TABLE HRMS.SHORT_LEAVE_TOUR_REQ IS 'Applications for Short Leave and Short Tour (Personal and Official) with monthly quotas';
 COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.REQ_CATEGORY IS 'SHORT_LEAVE (hourly leave/gate pass) or SHORT_TOUR (short official/personal field duty)';
 COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.PURPOSE_TYPE IS 'PERSONAL (strictly max 3/month for short leave) or OFFICIAL';
+COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.SL_MODE IS 'LATE_IN (morning late arrival from office start to in-time), MID_DAY (during office hours), EARLY_OUT (leaving before shift end)';
 COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.REQUEST_STATUS IS 'D = Draft, F = Forwarded, A = Final Approved, R = Rejected, C = Cancelled';
 
 
