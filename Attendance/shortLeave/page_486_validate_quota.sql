@@ -43,20 +43,22 @@ BEGIN
         END;
     END;
 
-    -- Policy Check: Short Leave (Personal) is strictly capped at 3 per month
-    -- Applies to all modes: Late Coming (LATE_IN), Mid-Day (MID_DAY), and Early Out (EARLY_OUT)
-    IF :P486_REQ_CATEGORY = 'SHORT_LEAVE' AND :P486_PURPOSE_TYPE = 'PERSONAL' THEN
+    -- Policy Check: 3-per-month quota strictly applies to SHORT_LEAVE only
+    -- across ALL conditions (Personal & Official, Late In / Mid-Day / Early Out)
+    -- for the calendar month of the selected P486_REQ_DATE.
+    -- SHORT_TOUR is exempt from the 3-day monthly limit.
+    IF :P486_REQ_CATEGORY = 'SHORT_LEAVE' THEN
         l_used := HRMS.fn_get_monthly_sl_count(
             p_empid        => :USER_ID,
             p_req_date     => l_date,
             p_req_category => 'SHORT_LEAVE',
-            p_purpose_type => 'PERSONAL',
+            p_purpose_type => NULL,
             p_exclude_id   => :P486_ID
         );
 
         IF l_used >= 3 THEN
             l_month_name := TO_CHAR(l_date, 'FMMonth YYYY');
-            RETURN 'মাসিক কোটা অতিক্রম করেছে! প্রতি মাসে সর্বোচ্চ ৩টি ব্যক্তিগত শর্ট লিভ অনুমোদিত। ' || 
+            RETURN 'মাসিক কোটা অতিক্রম করেছে! প্রতি মাসে সর্বোচ্চ ৩টি শর্ট লিভ অনুমোদিত। ' || 
                    l_month_name || ' মাসে আপনি ইতোমধ্যে ' || l_used || 'টি শর্ট লিভ নিয়েছেন/আবেদন করেছেন।';
         END IF;
     END IF;

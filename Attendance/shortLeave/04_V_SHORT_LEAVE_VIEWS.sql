@@ -65,10 +65,10 @@ SELECT
             )
         ELSE r.status
     END AS status_display_text,
-    -- Live monthly quota count for that month
-    HRMS.fn_get_monthly_sl_count(r.empid, r.req_date, 'SHORT_LEAVE', 'PERSONAL') AS monthly_sl_used,
+    -- Live monthly quota count for that month (Short Leave only, all conditions)
+    HRMS.fn_get_monthly_sl_count(r.empid, r.req_date, 'SHORT_LEAVE', NULL) AS monthly_sl_used,
     3 AS monthly_sl_quota,
-    (3 - HRMS.fn_get_monthly_sl_count(r.empid, r.req_date, 'SHORT_LEAVE', 'PERSONAL')) AS monthly_sl_remaining,
+    GREATEST(0, 3 - HRMS.fn_get_monthly_sl_count(r.empid, r.req_date, 'SHORT_LEAVE', NULL)) AS monthly_sl_remaining,
     r.ent_date
   FROM HRMS.short_leave_tour_req r
   JOIN HRMS.employees e ON e.id = r.empid
@@ -110,8 +110,8 @@ SELECT
     h.approval_status,
     h.step_no,
     r.com_id,
-    -- Live monthly quota count for approver awareness
-    HRMS.fn_get_monthly_sl_count(r.empid, r.req_date, 'SHORT_LEAVE', 'PERSONAL') AS monthly_sl_used,
+    -- Live monthly quota count for approver awareness (Short Leave only, all conditions)
+    HRMS.fn_get_monthly_sl_count(r.empid, r.req_date, 'SHORT_LEAVE', NULL) AS monthly_sl_used,
     3 AS monthly_sl_quota,
     r.ent_date AS applied_date
   FROM HRMS.short_leave_app_history h

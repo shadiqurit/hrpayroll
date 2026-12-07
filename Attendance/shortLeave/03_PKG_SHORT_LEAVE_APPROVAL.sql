@@ -166,12 +166,12 @@ IS
             RAISE_APPLICATION_ERROR(-20855, 'Reason / Purpose is required.');
         END IF;
 
-        -- Strict Monthly Quota Check: Max 3 allowed short leaves per month
+        -- Strict Monthly Quota Check: Max 3 allowed short leaves per month (all conditions, Short Leave only)
         HRMS.pr_validate_sl_quota(
             p_empid        => p_empid,
             p_req_date     => p_req_date,
             p_req_category => p_req_category,
-            p_purpose_type => p_purpose_type,
+            p_purpose_type => NULL,
             p_exclude_id   => p_id,
             p_max_allowed  => 3
         );
@@ -254,12 +254,12 @@ IS
             RAISE_APPLICATION_ERROR(-20857, 'Request has already been submitted.');
         END IF;
 
-        -- Re-verify monthly quota before final submission
+        -- Re-verify monthly quota before final submission (all conditions, Short Leave only)
         HRMS.pr_validate_sl_quota(
             p_empid        => l_rec.empid,
             p_req_date     => l_rec.req_date,
             p_req_category => l_rec.req_category,
-            p_purpose_type => l_rec.purpose_type,
+            p_purpose_type => NULL,
             p_exclude_id   => l_rec.id,
             p_max_allowed  => 3
         );
