@@ -24,7 +24,7 @@ SELECT
     END AS purpose_type_desc,
     h.sl_mode_desc                                     AS leave_slot,
     h.req_date_char                                    AS leave_date,
-    h.out_time_char || ' - ' || h.in_time_char         AS timings,
+    h.in_time_char || ' - ' || h.out_time_char         AS timings,
     h.duration_display                                 AS duration,
     h.reason_purpose                                   AS reason,
     h.destination_place                                AS destination,

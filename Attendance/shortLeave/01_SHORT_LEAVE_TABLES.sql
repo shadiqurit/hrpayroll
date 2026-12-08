@@ -20,10 +20,10 @@ CREATE TABLE HRMS.SHORT_LEAVE_TOUR_REQ
   
   -- Date and Timings
   REQ_DATE            DATE                          NOT NULL, -- Date of Short Leave / Tour
-  OUT_TIME            DATE                          NOT NULL, -- From Time (Office Start Time for LATE_IN, or Leave Start Time)
-  IN_TIME             DATE                          NOT NULL, -- To Time (Arrival/In Time for LATE_IN, or Return/End Time)
-  DURATION_MINUTES    NUMBER                        DEFAULT 0, -- Auto-calculated duration in minutes
-  DURATION_DISPLAY    VARCHAR2(30 BYTE),            -- E.g. "1 hr 30 mins"
+  OUT_TIME            DATE                          NOT NULL, -- End Time (Actual Arrival for LATE_IN, Return to Office from Short Leave for MID_DAY, Office End Time for EARLY_OUT)
+  IN_TIME             DATE                          NOT NULL, -- Start Time (Office Start Time for LATE_IN, Mid-Day Leave Out Time for MID_DAY, Early Leave Out Time for EARLY_OUT)
+  DURATION_MINUTES    NUMBER                        DEFAULT 0, -- Auto-calculated duration in minutes (OUT_TIME - IN_TIME)
+  DURATION_DISPLAY    VARCHAR2(30 BYTE),            -- E.g. "1 hr 30 min"
   
   -- Purpose and Destination Details
   REASON_PURPOSE      VARCHAR2(500 BYTE)            NOT NULL, -- Detailed reason
@@ -93,7 +93,9 @@ ALTER TABLE HRMS.SHORT_LEAVE_TOUR_REQ ADD (
 COMMENT ON TABLE HRMS.SHORT_LEAVE_TOUR_REQ IS 'Applications for Short Leave and Short Tour (Personal and Official) with monthly quotas';
 COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.REQ_CATEGORY IS 'SHORT_LEAVE (hourly leave/gate pass) or SHORT_TOUR (short official/personal field duty)';
 COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.PURPOSE_TYPE IS 'PERSONAL (strictly max 3/month for short leave) or OFFICIAL';
-COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.SL_MODE IS 'LATE_IN (morning late arrival from office start to in-time), MID_DAY (during office hours), EARLY_OUT (leaving before shift end)';
+COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.SL_MODE IS 'LATE_IN (IN_TIME=office start, OUT_TIME=actual arrival; covers late), MID_DAY (IN_TIME=mid-day out, OUT_TIME=return to office), EARLY_OUT (IN_TIME=early out, OUT_TIME=office end; covers early out)';
+COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.IN_TIME IS 'Start Time: office start time (LATE_IN), mid-day leave start time (MID_DAY), or early departure time (EARLY_OUT)';
+COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.OUT_TIME IS 'End Time: actual arrival time (LATE_IN), return-to-office time from short leave (MID_DAY), or office shift end time (EARLY_OUT)';
 COMMENT ON COLUMN HRMS.SHORT_LEAVE_TOUR_REQ.REQUEST_STATUS IS 'D = Draft, F = Forwarded, A = Final Approved, R = Rejected, C = Cancelled';
 
 
@@ -182,9 +184,9 @@ BEGIN
     END IF;
   END IF;
 
-  -- Calculate duration in minutes if OUT_TIME and IN_TIME are given
-  IF :NEW.OUT_TIME IS NOT NULL AND :NEW.IN_TIME IS NOT NULL THEN
-    :NEW.DURATION_MINUTES := ROUND((:NEW.IN_TIME - :NEW.OUT_TIME) * 24 * 60);
+  -- Calculate duration in minutes (IN_TIME = Start Time, OUT_TIME = End Time)
+  IF :NEW.IN_TIME IS NOT NULL AND :NEW.OUT_TIME IS NOT NULL THEN
+    :NEW.DURATION_MINUTES := ROUND((:NEW.OUT_TIME - :NEW.IN_TIME) * 24 * 60);
     IF :NEW.DURATION_MINUTES > 0 THEN
       :NEW.DURATION_DISPLAY := TRUNC(:NEW.DURATION_MINUTES / 60) || ' hr ' || 
                                MOD(:NEW.DURATION_MINUTES, 60) || ' min';

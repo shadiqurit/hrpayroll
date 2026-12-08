@@ -16,8 +16,8 @@ IS
         p_req_category      IN     VARCHAR2, -- 'SHORT_LEAVE' or 'SHORT_TOUR'
         p_purpose_type      IN     VARCHAR2, -- 'PERSONAL' or 'OFFICIAL'
         p_req_date          IN     DATE,
-        p_out_time          IN     DATE,
-        p_in_time           IN     DATE,
+        p_out_time          IN     DATE, -- End Time (Actual Arrival / Return from Short Leave / Office End Time)
+        p_in_time           IN     DATE, -- Start Time (Office Start Time / Mid-Day Leave Out Time / Early Out Time)
         p_reason            IN     VARCHAR2,
         p_destination       IN     VARCHAR2 DEFAULT NULL,
         p_contact           IN     VARCHAR2 DEFAULT NULL,
@@ -28,14 +28,20 @@ IS
         p_sl_mode           IN     VARCHAR2 DEFAULT 'MID_DAY' -- 'LATE_IN', 'MID_DAY', 'EARLY_OUT'
     );
 
-    -- Helper: Auto-suggest From/To time from ATTENDANCE_DETAILS for LATE_IN / EARLY_OUT
+    -- Helper: Auto-suggest Start (IN_TIME) / End (OUT_TIME) from ATTENDANCE_DETAILS
     PROCEDURE get_default_slot_times
     (
         p_empid      IN  NUMBER,
         p_req_date   IN  DATE,
         p_sl_mode    IN  VARCHAR2,
-        p_from_time  OUT VARCHAR2,
-        p_to_time    OUT VARCHAR2
+        p_from_time  OUT VARCHAR2, -- Maps to IN_TIME (Start Time)
+        p_to_time    OUT VARCHAR2  -- Maps to OUT_TIME (End Time)
+    );
+
+    -- Apply Approved Short Leave Coverage to ATTENDANCE_DETAILS (covers LATE_IN / EARLY_OUT)
+    PROCEDURE apply_attendance_coverage
+    (
+        p_req_id     IN NUMBER
     );
 
     -- Submit / Forward to Approval Workflow
@@ -129,8 +135,8 @@ IS
         p_req_category      IN     VARCHAR2,
         p_purpose_type      IN     VARCHAR2,
         p_req_date          IN     DATE,
-        p_out_time          IN     DATE,
-        p_in_time           IN     DATE,
+        p_out_time          IN     DATE, -- End Time (Actual Arrival / Return from Short Leave / Office End Time)
+        p_in_time           IN     DATE, -- Start Time (Office Start Time / Mid-Day Leave Out Time / Early Out Time)
         p_reason            IN     VARCHAR2,
         p_destination       IN     VARCHAR2 DEFAULT NULL,
         p_contact           IN     VARCHAR2 DEFAULT NULL,
@@ -156,11 +162,11 @@ IS
         IF p_req_date IS NULL THEN
             RAISE_APPLICATION_ERROR(-20852, 'Leave / Tour Date is required.');
         END IF;
-        IF p_out_time IS NULL OR p_in_time IS NULL THEN
-            RAISE_APPLICATION_ERROR(-20853, 'From Time and To Time are required.');
+        IF p_in_time IS NULL OR p_out_time IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20853, 'In Time (Start Time) and Out Time (End Time) are required.');
         END IF;
-        IF p_in_time <= p_out_time THEN
-            RAISE_APPLICATION_ERROR(-20854, 'To Time must be greater than From Time.');
+        IF p_out_time <= p_in_time THEN
+            RAISE_APPLICATION_ERROR(-20854, 'Out Time (End Time) must be greater than In Time (Start Time).');
         END IF;
         IF TRIM(p_reason) IS NULL THEN
             RAISE_APPLICATION_ERROR(-20855, 'Reason / Purpose is required.');
@@ -176,8 +182,8 @@ IS
             p_max_allowed  => 3
         );
 
-        -- Duration calculation
-        l_minutes := ROUND((p_in_time - p_out_time) * 24 * 60);
+        -- Duration calculation (IN_TIME = Start Time, OUT_TIME = End Time)
+        l_minutes := ROUND((p_out_time - p_in_time) * 24 * 60);
         l_display := TRUNC(l_minutes / 60) || ' hr ' || MOD(l_minutes, 60) || ' min';
         l_emp_code := get_emp_code(p_empid);
 
@@ -203,9 +209,13 @@ IS
             )
             RETURNING id INTO p_id;
         ELSE
-            -- UPDATE EXISTING DRAFT (Only if in Draft status)
+            -- UPDATE EXISTING DRAFT (Only applicant's own Draft status)
             UPDATE HRMS.short_leave_tour_req
-               SET req_category       = p_req_category,
+               SET req_no             = CASE
+                                            WHEN p_req_category = 'SHORT_LEAVE' THEN 'SL-'
+                                            ELSE 'ST-'
+                                        END || TO_CHAR(TRUNC(p_req_date), 'YYYYMM') || '-' || LPAD(p_id, 4, '0'),
+                   req_category       = p_req_category,
                    purpose_type       = p_purpose_type,
                    sl_mode            = l_sl_mode,
                    req_date           = TRUNC(p_req_date),
@@ -214,19 +224,22 @@ IS
                    duration_minutes   = l_minutes,
                    duration_display   = l_display,
                    reason_purpose     = p_reason,
-                   destination_place  = p_destination,
+                   destination_place  = CASE WHEN p_req_category = 'SHORT_TOUR' THEN p_destination ELSE NULL END,
                    contact_during_abs = p_contact,
-                   transport_mode     = p_transport_mode,
-                   is_expense_claim   = NVL(p_is_expense_claim, 'N'),
-                   estimated_expense  = NVL(p_estimated_expense, 0),
+                   transport_mode     = CASE WHEN p_req_category = 'SHORT_TOUR' THEN p_transport_mode ELSE NULL END,
+                   is_expense_claim   = CASE WHEN p_req_category = 'SHORT_TOUR' THEN NVL(p_is_expense_claim, 'N') ELSE 'N' END,
+                   estimated_expense  = CASE WHEN p_req_category = 'SHORT_TOUR' THEN NVL(p_estimated_expense, 0) ELSE 0 END,
                    comments           = p_comments,
                    upd_date           = SYSDATE,
                    upd_by             = p_actor_id
-             WHERE id = p_id
+             WHERE id             = p_id
+               AND empid          = p_empid
+               AND (p_company_id IS NULL OR com_id = p_company_id)
+               AND status         = 'D'
                AND request_status = 'D';
 
             IF SQL%ROWCOUNT = 0 THEN
-                RAISE_APPLICATION_ERROR(-20856, 'Only Draft requests can be edited.');
+                RAISE_APPLICATION_ERROR(-20856, 'Only your own Draft requests can be edited.');
             END IF;
         END IF;
     END save_draft;
@@ -248,9 +261,11 @@ IS
     BEGIN
         SELECT * INTO l_rec 
           FROM HRMS.short_leave_tour_req 
-         WHERE id = p_id;
+         WHERE id = p_id
+           AND empid = p_actor_id
+           AND (p_company_id IS NULL OR com_id = p_company_id);
 
-        IF l_rec.request_status NOT IN ('D') THEN
+        IF l_rec.status <> 'D' OR l_rec.request_status <> 'D' THEN
             RAISE_APPLICATION_ERROR(-20857, 'Request has already been submitted.');
         END IF;
 
@@ -335,6 +350,9 @@ IS
                    upd_date       = SYSDATE,
                    upd_by         = p_actor_id
              WHERE id = p_id;
+
+            -- Cover late-in or early-out in ATTENDANCE_DETAILS if attendance row exists
+            apply_attendance_coverage(p_id);
         END IF;
 
     EXCEPTION WHEN NO_DATA_FOUND THEN
@@ -434,6 +452,9 @@ IS
                        upd_date       = SYSDATE,
                        upd_by         = p_actor_id
                  WHERE id = l_req_id;
+
+                -- Cover late-in or early-out in ATTENDANCE_DETAILS if attendance row exists
+                apply_attendance_coverage(l_req_id);
             END IF;
         ELSE
             RAISE_APPLICATION_ERROR(-20859, 'Invalid approval action: ' || p_action);
@@ -461,11 +482,12 @@ IS
                comments       = NVL(comments, '') || ' [Cancelled: ' || p_reason || ']',
                upd_date       = SYSDATE,
                upd_by         = p_actor_id
-         WHERE id = p_id
+         WHERE id     = p_id
+           AND empid  = p_actor_id
            AND status IN ('D', 'P');
 
         IF SQL%ROWCOUNT = 0 THEN
-            RAISE_APPLICATION_ERROR(-20861, 'Only Draft or Pending requests can be cancelled.');
+            RAISE_APPLICATION_ERROR(-20861, 'Only your own Draft or Pending requests can be cancelled.');
         END IF;
 
         UPDATE HRMS.short_leave_app_history
@@ -487,18 +509,22 @@ IS
     IS
     BEGIN
         DELETE FROM HRMS.short_leave_tour_req
-         WHERE id = p_id
+         WHERE id             = p_id
+           AND empid          = p_actor_id
+           AND status         = 'D'
            AND request_status = 'D';
 
         IF SQL%ROWCOUNT = 0 THEN
-            RAISE_APPLICATION_ERROR(-20862, 'Only Draft applications can be deleted.');
+            RAISE_APPLICATION_ERROR(-20862, 'Only your own Draft applications can be deleted.');
         END IF;
     END delete_draft;
 
     -- ========================================================================
     -- 6. GET DEFAULT SLOT TIMES FROM ATTENDANCE_DETAILS
-    --    For LATE_IN: Office Start Time -> Actual Punch In-Time (editable)
-    --    For EARLY_OUT: Actual Punch Out-Time -> Office End Time (editable)
+    --    IN_TIME (p_from_time) = Start Time, OUT_TIME (p_to_time) = End Time
+    --    For LATE_IN:   IN_TIME = Office Start Time -> OUT_TIME = Actual Punch In-Time
+    --    For MID_DAY:   IN_TIME = Mid-Day Leave Start -> OUT_TIME = Return from Short Leave
+    --    For EARLY_OUT: IN_TIME = Actual Punch Out-Time -> OUT_TIME = Office End Time
     -- ========================================================================
     PROCEDURE get_default_slot_times
     (
@@ -522,20 +548,22 @@ IS
         END IF;
 
         BEGIN
-            SELECT NVL(shift_start_time, regular_in_time),
-                   NVL(shift_end_time, regular_out_time),
+            SELECT NVL(regular_in_time, shift_start_time),
+                   NVL(regular_out_time, shift_end_time),
                    in_time,
                    out_time
               INTO l_shift_start, l_shift_end, l_actual_in, l_actual_out
               FROM HRMS.attendance_details
              WHERE emp_id = p_empid
-               AND TRUNC(attendance_date) = TRUNC(p_req_date)
+               AND attendance_date >= TRUNC(p_req_date)
+               AND attendance_date < TRUNC(p_req_date) + 1
                AND ROWNUM = 1;
         EXCEPTION WHEN NO_DATA_FOUND THEN
             RETURN;
         END;
 
         IF UPPER(TRIM(p_sl_mode)) = 'LATE_IN' THEN
+            -- Covers late arrival: Start (IN_TIME) = Office Start, End (OUT_TIME) = Actual Punch In
             IF l_shift_start IS NOT NULL THEN
                 p_from_time := TO_CHAR(l_shift_start, 'HH12:MI AM');
             END IF;
@@ -543,6 +571,7 @@ IS
                 p_to_time := TO_CHAR(l_actual_in, 'HH12:MI AM');
             END IF;
         ELSIF UPPER(TRIM(p_sl_mode)) = 'EARLY_OUT' THEN
+            -- Covers early exit: Start (IN_TIME) = Actual Punch Out, End (OUT_TIME) = Office End
             IF l_actual_out IS NOT NULL AND (l_shift_end IS NULL OR l_actual_out < l_shift_end) THEN
                 p_from_time := TO_CHAR(l_actual_out, 'HH12:MI AM');
             END IF;
@@ -551,6 +580,109 @@ IS
             END IF;
         END IF;
     END get_default_slot_times;
+
+    -- ========================================================================
+    -- 7. APPLY ATTENDANCE COVERAGE ON FINAL APPROVAL
+    --    IN_TIME = Start Time, OUT_TIME = End Time (OUT_TIME > IN_TIME)
+    --    - LATE_IN:   covers late gap [shift_start .. actual_in] with [sl.in_time .. sl.out_time]
+    --    - EARLY_OUT: covers early-out gap [actual_out .. shift_end] with [sl.in_time .. sl.out_time]
+    --    - MID_DAY:   records short leave reference on attendance remarks
+    -- ========================================================================
+    PROCEDURE apply_attendance_coverage
+    (
+        p_req_id IN NUMBER
+    )
+    IS
+        l_rec         HRMS.short_leave_tour_req%ROWTYPE;
+        l_att         HRMS.attendance_details%ROWTYPE;
+        l_shift_start DATE;
+        l_shift_end   DATE;
+        l_ov_start    DATE;
+        l_ov_end      DATE;
+        l_covered     NUMBER := 0;
+        l_curr_mins   NUMBER := 0;
+        l_new_mins    NUMBER := 0;
+        l_tag         VARCHAR2(80);
+        l_new_remarks VARCHAR2(255);
+    BEGIN
+        SELECT *
+          INTO l_rec
+          FROM HRMS.short_leave_tour_req
+         WHERE id = p_req_id
+           AND status = 'A';
+
+        IF l_rec.in_time IS NULL OR l_rec.out_time IS NULL OR l_rec.out_time <= l_rec.in_time THEN
+            RETURN;
+        END IF;
+
+        BEGIN
+            SELECT *
+              INTO l_att
+              FROM HRMS.attendance_details
+             WHERE emp_id = l_rec.empid
+               AND (l_rec.com_id IS NULL OR com_id = l_rec.com_id)
+               AND attendance_date >= TRUNC(l_rec.req_date)
+               AND attendance_date < TRUNC(l_rec.req_date) + 1
+               AND ROWNUM = 1
+               FOR UPDATE;
+        EXCEPTION WHEN NO_DATA_FOUND THEN
+            -- Attendance row not generated yet; leave approval intact
+            RETURN;
+        END;
+
+        l_shift_start := NVL(l_att.regular_in_time, l_att.shift_start_time);
+        l_shift_end   := NVL(l_att.regular_out_time, l_att.shift_end_time);
+        l_tag         := NVL(l_rec.req_no, 'SL#' || l_rec.id);
+
+        IF l_att.remarks IS NULL THEN
+            l_new_remarks := 'Short Leave ' || l_tag || ' (' || TO_CHAR(l_rec.in_time, 'HH12:MI AM') || '-' || TO_CHAR(l_rec.out_time, 'HH12:MI AM') || ')';
+        ELSIF INSTR(l_att.remarks, l_tag) > 0 THEN
+            l_new_remarks := l_att.remarks;
+        ELSE
+            l_new_remarks := SUBSTR(l_att.remarks || '; SL ' || l_tag, 1, 255);
+        END IF;
+
+        IF UPPER(TRIM(l_rec.sl_mode)) = 'LATE_IN'
+           AND l_shift_start IS NOT NULL
+           AND l_att.in_time IS NOT NULL
+           AND l_att.in_time > l_shift_start
+        THEN
+            -- Overlap between late window [shift_start, actual_in] and short leave [in_time, out_time]
+            l_ov_start  := GREATEST(l_shift_start, l_rec.in_time);
+            l_ov_end    := LEAST(l_att.in_time, l_rec.out_time);
+            l_covered   := GREATEST(0, ROUND((l_ov_end - l_ov_start) * 1440));
+            l_curr_mins := GREATEST(0, ROUND((l_att.in_time - l_shift_start) * 1440));
+            l_new_mins  := GREATEST(0, l_curr_mins - l_covered);
+
+            UPDATE HRMS.attendance_details
+               SET late_in = TO_CHAR(l_new_mins),
+                   remarks = l_new_remarks
+             WHERE attendance_id = l_att.attendance_id;
+
+        ELSIF UPPER(TRIM(l_rec.sl_mode)) = 'EARLY_OUT'
+              AND l_shift_end IS NOT NULL
+              AND l_att.out_time IS NOT NULL
+              AND l_att.out_time < l_shift_end
+        THEN
+            -- Overlap between early-out window [actual_out, shift_end] and short leave [in_time, out_time]
+            l_ov_start  := GREATEST(l_att.out_time, l_rec.in_time);
+            l_ov_end    := LEAST(l_shift_end, l_rec.out_time);
+            l_covered   := GREATEST(0, ROUND((l_ov_end - l_ov_start) * 1440));
+            l_curr_mins := GREATEST(0, ROUND((l_shift_end - l_att.out_time) * 1440));
+            l_new_mins  := GREATEST(0, l_curr_mins - l_covered);
+
+            UPDATE HRMS.attendance_details
+               SET early_out = TO_CHAR(l_new_mins),
+                   remarks   = l_new_remarks
+             WHERE attendance_id = l_att.attendance_id;
+        ELSE
+            UPDATE HRMS.attendance_details
+               SET remarks = l_new_remarks
+             WHERE attendance_id = l_att.attendance_id;
+        END IF;
+    EXCEPTION WHEN NO_DATA_FOUND THEN
+        RETURN;
+    END apply_attendance_coverage;
 
 END pkg_short_leave_approval;
 /
