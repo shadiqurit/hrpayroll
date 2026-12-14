@@ -32,6 +32,9 @@ SELECT
         ELSE 'Exempt (Tour)'
     END                                                AS monthly_quota,
     r.status_display_text                              AS status,
+    r.current_step_text                                AS current_step,
+    r.pending_with                                     AS pending_with,
+    r.recording_status                                 AS recording_status,
     r.status                                           AS raw_status,
     -- Edit/View Link using APEX_PAGE.GET_URL
     CASE 

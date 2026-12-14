@@ -1,10 +1,17 @@
 -- ============================================================================
 -- SHORT LEAVE & SHORT TOUR MODULE
 -- 03_PKG_SHORT_LEAVE_APPROVAL.sql
--- Package for Short Leave & Short Tour Lifecycle and Approval Routing
+-- Package for Short Leave & Short Tour Lifecycle, Leave-Matched Approval
+-- Routing (Optional RP -> One Eligible Higher-Tier Final Approver -> HRD Record),
+-- and Attendance Late-In / Early-Out Coverage.
+--
+-- Time Semantics:
+--   IN_TIME  = Start Time (Office Start for LATE_IN, Mid-Day Out for MID_DAY, Early Out for EARLY_OUT)
+--   OUT_TIME = End Time   (Actual Arrival for LATE_IN, Return to Office for MID_DAY, Office End for EARLY_OUT)
+--   Duration = OUT_TIME - IN_TIME (OUT_TIME > IN_TIME)
 -- ============================================================================
 
-CREATE OR REPLACE PACKAGE HRMS.pkg_short_leave_approval
+CREATE OR REPLACE PACKAGE HRMS.pkg_short_leave_approval AUTHID DEFINER
 IS
     -- Save Draft / Insert or Update Request
     PROCEDURE save_draft
@@ -44,7 +51,7 @@ IS
         p_req_id     IN NUMBER
     );
 
-    -- Submit / Forward to Approval Workflow
+    -- Submit / Forward to Leave-Matched Approval Workflow (RP -> HOD/Plant Head/MD -> HRD Record)
     PROCEDURE submit_request
     (
         p_id         IN NUMBER,
@@ -52,16 +59,26 @@ IS
         p_actor_id   IN NUMBER
     );
 
-    -- Approver Action (APPROVE / REJECT / FORWARD)
+    -- Leave-Style Action API (APPROVE / REJECT / RECORD) by Request ID
+    PROCEDURE take_action
+    (
+        p_req_id     IN NUMBER,
+        p_company_id IN NUMBER,
+        p_actor_id   IN NUMBER,
+        p_action     IN VARCHAR2, -- 'APPROVE', 'REJECT', or 'RECORD'
+        p_comments   IN VARCHAR2 DEFAULT NULL
+    );
+
+    -- Approver / HRD Action by History Row ID (accepts APPROVE/APPROVED, REJECT/REJECTED, RECORD/RECORDED)
     PROCEDURE process_approval
     (
         p_history_id IN NUMBER,
-        p_action     IN VARCHAR2, -- 'APPROVED' or 'REJECTED'
+        p_action     IN VARCHAR2,
         p_actor_id   IN NUMBER,
-        p_comments   IN VARCHAR2
+        p_comments   IN VARCHAR2 DEFAULT NULL
     );
 
-    -- Cancel Request by Applicant
+    -- Cancel Request by Applicant (Draft or Pending Approval only)
     PROCEDURE cancel_request
     (
         p_id       IN NUMBER,
@@ -80,6 +97,13 @@ END pkg_short_leave_approval;
 
 CREATE OR REPLACE PACKAGE BODY HRMS.pkg_short_leave_approval
 IS
+    TYPE t_step IS RECORD (
+        step_no     NUMBER,
+        role_code   VARCHAR2(50),
+        employee_id NUMBER
+    );
+    TYPE t_route IS TABLE OF t_step INDEX BY PLS_INTEGER;
+
     -- Private helper: Get employee code
     FUNCTION get_emp_code(p_empid NUMBER) RETURN VARCHAR2 IS
         l_code VARCHAR2(30);
@@ -90,38 +114,255 @@ IS
         RETURN TO_CHAR(p_empid);
     END;
 
-    -- Private helper: Resolve Reporting Person (RP)
-    FUNCTION get_reporting_person(p_empid NUMBER) RETURN NUMBER IS
-        l_rp NUMBER;
+    -- Private helper: Lookup company approval role from V_LEAVE_ROLES (matches PKG_LEAVE_APPROVAL)
+    FUNCTION role_employee(
+        p_company_id NUMBER,
+        p_role       VARCHAR2,
+        p_required   BOOLEAN DEFAULT TRUE
+    ) RETURN NUMBER IS
+        l_id NUMBER;
     BEGIN
-        -- Query existing EMP_RP table using REP_PERSON_ID
-        SELECT rep_person_id INTO l_rp 
-          FROM HRMS.emp_rp 
-         WHERE emp_id = p_empid 
-           AND (status IS NULL OR status = 'ACTIVE')
-           AND ROWNUM = 1;
-        RETURN l_rp;
-    EXCEPTION WHEN NO_DATA_FOUND THEN
-        RETURN NULL;
+        SELECT id
+          INTO l_id
+          FROM HRMS.v_leave_roles
+         WHERE company_id = p_company_id
+           AND UPPER(TRIM(role_code)) = p_role
+           AND UPPER(TRIM(active_yn)) = 'Y';
+
+        IF l_id IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20801, 'Approval role has no employee: ' || p_role);
+        END IF;
+        RETURN l_id;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            IF NOT p_required THEN RETURN NULL; END IF;
+            RAISE_APPLICATION_ERROR(-20802, 'Missing active company approval role: ' || p_role);
+        WHEN TOO_MANY_ROWS THEN
+            RAISE_APPLICATION_ERROR(-20803, 'Multiple active employees for company approval role: ' || p_role);
     END;
 
-    -- Private helper: Resolve HOD / Dept Head
-    FUNCTION get_dept_head(p_empid NUMBER) RETURN NUMBER IS
-        l_dept_id NUMBER;
-        l_hod     NUMBER;
+    -- Private helper: Resolve active Reporting Person (RP) from EMP_RP (matches PKG_LEAVE_APPROVAL)
+    FUNCTION reporting_person(p_empid NUMBER) RETURN NUMBER IS
+        l_id NUMBER;
     BEGIN
-        SELECT dept_id INTO l_dept_id FROM HRMS.employees WHERE id = p_empid;
-        -- Lookup in HOD table if exists
-        BEGIN
-            EXECUTE IMMEDIATE 'SELECT emp_id FROM HRMS.hod WHERE dept_id = :1 AND ROWNUM = 1'
-            INTO l_hod USING l_dept_id;
-            RETURN l_hod;
-        EXCEPTION WHEN OTHERS THEN
+        SELECT rep_person_id
+          INTO l_id
+          FROM HRMS.emp_rp
+         WHERE emp_id = p_empid
+           AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y')
+           AND rep_person_id IS NOT NULL;
+        RETURN l_id;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
             RETURN NULL;
-        END;
-    EXCEPTION WHEN OTHERS THEN
-        RETURN NULL;
+        WHEN TOO_MANY_ROWS THEN
+            RAISE_APPLICATION_ERROR(-20821, 'Multiple active reporting-person assignments for applicant.');
     END;
+
+    -- Private helper: Resolve active Department Head (HOD) from HOD (matches PKG_LEAVE_APPROVAL)
+    FUNCTION department_head(p_empid NUMBER, p_company_id NUMBER) RETURN NUMBER IS
+        l_id NUMBER;
+    BEGIN
+        SELECT h.hod_id
+          INTO l_id
+          FROM HRMS.hod h
+          JOIN HRMS.employees head_emp ON head_emp.id = h.hod_id
+         WHERE h.dept_id = (SELECT dept_id FROM HRMS.employees WHERE id = p_empid)
+           AND head_emp.com_id = p_company_id
+           AND UPPER(TRIM(h.status)) = 'ACTIVE';
+        RETURN l_id;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            RETURN NULL;
+        WHEN TOO_MANY_ROWS THEN
+            RAISE_APPLICATION_ERROR(-20822, 'Multiple department heads for applicant company/department.');
+    END;
+
+    -- Private helper: Check if applicant is an active HOD in this company (matches PKG_LEAVE_APPROVAL)
+    FUNCTION is_department_head(p_empid NUMBER, p_company_id NUMBER) RETURN BOOLEAN IS
+        l_count NUMBER;
+    BEGIN
+        SELECT COUNT(*)
+          INTO l_count
+          FROM HRMS.hod h
+          JOIN HRMS.employees e ON e.id = h.hod_id
+         WHERE h.hod_id = p_empid
+           AND e.com_id = p_company_id
+           AND UPPER(TRIM(h.status)) = 'ACTIVE';
+        RETURN l_count > 0;
+    END;
+
+    PROCEDURE check_actor(p_actor_id NUMBER) IS
+        l_count NUMBER;
+    BEGIN
+        SELECT COUNT(*)
+          INTO l_count
+          FROM HRMS.employees
+         WHERE id = p_actor_id
+           AND status = 1;
+        IF l_count <> 1 THEN
+            RAISE_APPLICATION_ERROR(-20804, 'An active authenticated employee is required.');
+        END IF;
+    END;
+
+    PROCEDURE check_local_approver(p_empid NUMBER, p_company_id NUMBER) IS
+        l_count NUMBER;
+    BEGIN
+        SELECT COUNT(*)
+          INTO l_count
+          FROM HRMS.employees
+         WHERE id = p_empid
+           AND com_id = p_company_id
+           AND status = 1;
+        IF l_count <> 1 THEN
+            RAISE_APPLICATION_ERROR(-20823, 'RP/HOD must be an active employee in the applicant company.');
+        END IF;
+    END;
+
+    -- Private helper: Build leave-identical approval route:
+    --   Step 10: RP (optional recommendation for ordinary employees)
+    --   Step 20/30/40: Eligible higher-tier final approvers (HOD / PLANT_HEAD / MANAGING_DIRECTOR)
+    --   Step 50: LEAVE_RECORD (required HRD recording after final approval)
+    PROCEDURE build_route(
+        p_empid      IN  NUMBER,
+        p_company_id IN  NUMBER,
+        p_route      OUT t_route
+    ) IS
+        l_plant  NUMBER;
+        l_md     NUMBER;
+        l_finals NUMBER := 0;
+    BEGIN
+        p_route.DELETE;
+        p_route(1).step_no   := 10;
+        p_route(1).role_code := 'RP';
+        p_route(2).step_no   := 20;
+        p_route(2).role_code := 'HOD';
+        p_route(3).step_no   := 30;
+        p_route(3).role_code := 'PLANT_HEAD';
+        p_route(4).step_no   := 40;
+        p_route(4).role_code := 'MANAGING_DIRECTOR';
+        p_route(5).step_no   := 50;
+        p_route(5).role_code := 'LEAVE_RECORD';
+
+        -- MD / Plant Head are optional for ordinary employees; HRD (LEAVE_RECORD) is required.
+        l_plant                := role_employee(p_company_id, 'PLANT_HEAD', FALSE);
+        l_md                   := role_employee(p_company_id, 'MANAGING_DIRECTOR', FALSE);
+        p_route(5).employee_id := role_employee(p_company_id, 'LEAVE_RECORD', TRUE);
+
+        IF p_empid = l_md THEN
+            RAISE_APPLICATION_ERROR(-20809, 'MD short leave/tour needs a separately configured higher approver; self-approval is not allowed.');
+        ELSIF p_empid = l_plant THEN
+            p_route(4).employee_id := l_md;
+        ELSIF is_department_head(p_empid, p_company_id) THEN
+            p_route(3).employee_id := l_plant;
+            p_route(4).employee_id := l_md;
+        ELSE
+            p_route(1).employee_id := reporting_person(p_empid);
+            p_route(2).employee_id := department_head(p_empid, p_company_id);
+            p_route(3).employee_id := l_plant;
+        END IF;
+
+        -- One candidate per person, at their highest eligible final role; never self-approve.
+        FOR i IN 2 .. 4 LOOP
+            IF p_route(i).employee_id = p_empid THEN
+                p_route(i).employee_id := NULL;
+            END IF;
+            FOR j IN i + 1 .. 4 LOOP
+                IF p_route(i).employee_id = p_route(j).employee_id THEN
+                    p_route(i).employee_id := NULL;
+                END IF;
+            END LOOP;
+        END LOOP;
+
+        -- An RP who also holds a final role acts once as a final approver.
+        IF p_route(1).employee_id = p_empid THEN
+            p_route(1).employee_id := NULL;
+        END IF;
+        FOR i IN 2 .. 4 LOOP
+            IF p_route(i).employee_id IS NOT NULL THEN
+                l_finals := l_finals + 1;
+                IF p_route(1).employee_id = p_route(i).employee_id THEN
+                    p_route(1).employee_id := NULL;
+                END IF;
+            END IF;
+        END LOOP;
+
+        IF l_finals = 0 THEN
+            RAISE_APPLICATION_ERROR(-20830, 'At least one eligible higher-tier final approver must be configured.');
+        END IF;
+
+        FOR i IN 1 .. 5 LOOP
+            IF p_route(i).employee_id IS NOT NULL THEN
+                check_actor(p_route(i).employee_id);
+                IF i IN (1, 2) THEN
+                    check_local_approver(p_route(i).employee_id, p_company_id);
+                END IF;
+            END IF;
+        END LOOP;
+    END build_route;
+
+    -- Private helper: Verify saved approval history invariants (matches PKG_LEAVE_APPROVAL)
+    PROCEDURE check_history(p_req_id NUMBER, p_company_id NUMBER) IS
+        l_rec              HRMS.short_leave_tour_req%ROWTYPE;
+        l_rp               NUMBER;
+        l_rp_pending       NUMBER;
+        l_rp_approved      NUMBER;
+        l_rp_rejected      NUMBER;
+        l_finals           NUMBER;
+        l_final_waiting    NUMBER;
+        l_final_pending    NUMBER;
+        l_final_approved   NUMBER;
+        l_final_rejected   NUMBER;
+        l_final_cancelled  NUMBER;
+        l_record_waiting   NUMBER;
+        l_record_pending   NUMBER;
+        l_record_done      NUMBER;
+        l_record_cancelled NUMBER;
+        l_valid            BOOLEAN := FALSE;
+    BEGIN
+        SELECT * INTO l_rec FROM HRMS.short_leave_tour_req WHERE id = p_req_id;
+
+        SELECT COUNT(CASE WHEN approver_level = 'RP' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'RP' AND approval_status = 'PENDING' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'RP' AND approval_status = 'APPROVED' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'RP' AND approval_status = 'REJECTED' THEN 1 END),
+               COUNT(CASE WHEN approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') THEN 1 END),
+               COUNT(CASE WHEN approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') AND approval_status = 'WAITING' THEN 1 END),
+               COUNT(CASE WHEN approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') AND approval_status = 'PENDING' THEN 1 END),
+               COUNT(CASE WHEN approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') AND approval_status = 'APPROVED' THEN 1 END),
+               COUNT(CASE WHEN approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') AND approval_status = 'REJECTED' THEN 1 END),
+               COUNT(CASE WHEN approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') AND approval_status = 'CANCELLED' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'WAITING' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'PENDING' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'RECORDED' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'CANCELLED' THEN 1 END)
+          INTO l_rp, l_rp_pending, l_rp_approved, l_rp_rejected,
+               l_finals, l_final_waiting, l_final_pending, l_final_approved,
+               l_final_rejected, l_final_cancelled,
+               l_record_waiting, l_record_pending, l_record_done, l_record_cancelled
+          FROM HRMS.short_leave_app_history
+         WHERE req_id = p_req_id
+           AND com_id = p_company_id;
+
+        IF l_rec.status = 'P' AND l_rec.request_status = 'F' THEN
+            l_valid := l_finals >= 1 AND l_record_waiting = 1 AND
+                ((l_rp_pending = 1 AND l_final_waiting = l_finals)
+                 OR (l_rp = l_rp_approved AND l_final_pending = l_finals));
+        ELSIF l_rec.status = 'A' AND l_rec.request_status = 'A' THEN
+            l_valid := l_finals >= 1 AND l_rp = l_rp_approved AND l_final_approved = 1
+                AND l_final_cancelled = l_finals - 1
+                AND l_record_pending + l_record_done = 1;
+        ELSIF l_rec.status = 'R' AND l_rec.request_status IN ('R', 'F') THEN
+            l_valid := l_record_cancelled = 1 AND
+                ((l_rp_rejected = 1 AND l_final_cancelled = l_finals)
+                 OR (l_rp = l_rp_approved AND l_final_rejected = 1
+                     AND l_final_cancelled = l_finals - 1));
+        END IF;
+
+        IF NOT l_valid THEN
+            RAISE_APPLICATION_ERROR(-20820, 'Approval steps or request status are inconsistent; administrator review required.');
+        END IF;
+    END check_history;
 
     -- ========================================================================
     -- 1. SAVE DRAFT
@@ -135,8 +376,8 @@ IS
         p_req_category      IN     VARCHAR2,
         p_purpose_type      IN     VARCHAR2,
         p_req_date          IN     DATE,
-        p_out_time          IN     DATE, -- End Time (Actual Arrival / Return from Short Leave / Office End Time)
-        p_in_time           IN     DATE, -- Start Time (Office Start Time / Mid-Day Leave Out Time / Early Out Time)
+        p_out_time          IN     DATE,
+        p_in_time           IN     DATE,
         p_reason            IN     VARCHAR2,
         p_destination       IN     VARCHAR2 DEFAULT NULL,
         p_contact           IN     VARCHAR2 DEFAULT NULL,
@@ -183,8 +424,8 @@ IS
         );
 
         -- Duration calculation (IN_TIME = Start Time, OUT_TIME = End Time)
-        l_minutes := ROUND((p_out_time - p_in_time) * 24 * 60);
-        l_display := TRUNC(l_minutes / 60) || ' hr ' || MOD(l_minutes, 60) || ' min';
+        l_minutes  := ROUND((p_out_time - p_in_time) * 24 * 60);
+        l_display  := TRUNC(l_minutes / 60) || ' hr ' || MOD(l_minutes, 60) || ' min';
         l_emp_code := get_emp_code(p_empid);
 
         IF p_id IS NULL THEN
@@ -202,8 +443,12 @@ IS
             (
                 p_empid, l_emp_code, p_company_id, p_req_category, p_purpose_type, l_sl_mode,
                 TRUNC(p_req_date), p_out_time, p_in_time, l_minutes, l_display,
-                p_reason, p_destination, p_contact,
-                p_transport_mode, NVL(p_is_expense_claim, 'N'), NVL(p_estimated_expense, 0),
+                p_reason,
+                CASE WHEN p_req_category = 'SHORT_TOUR' THEN p_destination ELSE NULL END,
+                p_contact,
+                CASE WHEN p_req_category = 'SHORT_TOUR' THEN p_transport_mode ELSE NULL END,
+                CASE WHEN p_req_category = 'SHORT_TOUR' THEN NVL(p_is_expense_claim, 'N') ELSE 'N' END,
+                CASE WHEN p_req_category = 'SHORT_TOUR' THEN NVL(p_estimated_expense, 0) ELSE 0 END,
                 'D', 'D', 'DRAFT',
                 SYSDATE, p_actor_id, p_comments
             )
@@ -245,7 +490,8 @@ IS
     END save_draft;
 
     -- ========================================================================
-    -- 2. SUBMIT / FORWARD REQUEST
+    -- 2. SUBMIT / FORWARD REQUEST (Follows PKG_LEAVE_APPROVAL Route)
+    --    Optional RP -> Alternative Final Approvers (HOD/PLANT_HEAD/MD) -> HRD Record
     -- ========================================================================
     PROCEDURE submit_request
     (
@@ -254,19 +500,34 @@ IS
         p_actor_id   IN NUMBER
     )
     IS
-        l_rec        HRMS.short_leave_tour_req%ROWTYPE;
-        l_rp_id      NUMBER;
-        l_hod_id     NUMBER;
-        l_step       NUMBER := 10;
+        l_rec     HRMS.short_leave_tour_req%ROWTYPE;
+        l_company NUMBER;
+        l_route   t_route;
+        l_count   NUMBER;
+        l_status  VARCHAR2(50);
     BEGIN
-        SELECT * INTO l_rec 
-          FROM HRMS.short_leave_tour_req 
-         WHERE id = p_id
-           AND empid = p_actor_id
-           AND (p_company_id IS NULL OR com_id = p_company_id);
+        SAVEPOINT sl_submit_start;
+        check_actor(p_actor_id);
 
+        BEGIN
+            SELECT *
+              INTO l_rec
+              FROM HRMS.short_leave_tour_req
+             WHERE id = p_id
+               FOR UPDATE;
+        EXCEPTION WHEN NO_DATA_FOUND THEN
+            RAISE_APPLICATION_ERROR(-20858, 'Short leave / tour request not found.');
+        END;
+
+        SELECT com_id INTO l_company FROM HRMS.employees WHERE id = l_rec.empid;
+        IF p_company_id IS NULL OR l_company IS NULL OR l_company <> p_company_id THEN
+            RAISE_APPLICATION_ERROR(-20805, 'Request does not belong to the selected company.');
+        END IF;
+        IF l_rec.empid <> p_actor_id THEN
+            RAISE_APPLICATION_ERROR(-20806, 'Only the applicant can submit this request.');
+        END IF;
         IF l_rec.status <> 'D' OR l_rec.request_status <> 'D' THEN
-            RAISE_APPLICATION_ERROR(-20857, 'Request has already been submitted.');
+            RAISE_APPLICATION_ERROR(-20857, 'Only a Draft request can be submitted.');
         END IF;
 
         -- Re-verify monthly quota before final submission (all conditions, Short Leave only)
@@ -279,189 +540,263 @@ IS
             p_max_allowed  => 3
         );
 
-        -- Delete any pre-existing orphan history
-        DELETE FROM HRMS.short_leave_app_history WHERE req_id = p_id;
+        SELECT COUNT(*) INTO l_count FROM HRMS.short_leave_app_history WHERE req_id = p_id;
+        IF l_count <> 0 THEN
+            RAISE_APPLICATION_ERROR(-20808, 'Existing approval history requires review before submission.');
+        END IF;
 
-        l_rp_id := get_reporting_person(l_rec.empid);
-        l_hod_id := get_dept_head(l_rec.empid);
+        -- Build leave-matched route: RP (10) -> HOD/PLANT_HEAD/MD (20..40) -> LEAVE_RECORD (50)
+        build_route(l_rec.empid, l_company, l_route);
 
-        -- Build workflow steps
-        IF l_rp_id IS NOT NULL AND l_rp_id <> l_rec.empid THEN
-            -- Step 1: RP is PENDING
-            INSERT INTO HRMS.short_leave_app_history
-            (
-                req_id, step_no, approver_level, approver_id,
-                approval_status, com_id, ent_date, ent_by
-            )
-            VALUES
-            (
-                p_id, 10, 'RP', l_rp_id,
-                'PENDING', p_company_id, SYSDATE, p_actor_id
-            );
+        FOR i IN 1 .. 5 LOOP
+            IF l_route(i).employee_id IS NOT NULL THEN
+                IF i = 1 OR (i IN (2, 3, 4) AND l_route(1).employee_id IS NULL) THEN
+                    l_status := 'PENDING';
+                ELSE
+                    l_status := 'WAITING';
+                END IF;
 
-            -- Step 2: HOD is WAITING
-            IF l_hod_id IS NOT NULL AND l_hod_id <> l_rp_id THEN
                 INSERT INTO HRMS.short_leave_app_history
                 (
                     req_id, step_no, approver_level, approver_id,
-                    approval_status, com_id, ent_date, ent_by
+                    approval_status, com_id, comments, ent_date, ent_by
                 )
                 VALUES
                 (
-                    p_id, 20, 'HOD', l_hod_id,
-                    'WAITING', p_company_id, SYSDATE, p_actor_id
+                    p_id, l_route(i).step_no, l_route(i).role_code, l_route(i).employee_id,
+                    l_status, l_company, 'Assigned: ' || l_route(i).role_code, SYSDATE, p_actor_id
                 );
             END IF;
+        END LOOP;
 
-            UPDATE HRMS.short_leave_tour_req
-               SET status         = 'P',
-                   request_status = 'F',
-                   current_stage  = 'PENDING_RP',
-                   upd_date       = SYSDATE,
-                   upd_by         = p_actor_id
-             WHERE id = p_id;
+        UPDATE HRMS.short_leave_tour_req
+           SET status         = 'P',
+               request_status = 'F',
+               current_stage  = CASE
+                                    WHEN l_route(1).employee_id IS NOT NULL THEN 'PENDING_RP'
+                                    ELSE 'PENDING_FINAL'
+                                END,
+               upd_date       = SYSDATE,
+               upd_by         = p_actor_id
+         WHERE id = p_id;
 
-        ELSIF l_hod_id IS NOT NULL AND l_hod_id <> l_rec.empid THEN
-            -- Step 1: HOD is directly PENDING
-            INSERT INTO HRMS.short_leave_app_history
-            (
-                req_id, step_no, approver_level, approver_id,
-                approval_status, com_id, ent_date, ent_by
-            )
-            VALUES
-            (
-                p_id, 20, 'HOD', l_hod_id,
-                'PENDING', p_company_id, SYSDATE, p_actor_id
-            );
-
-            UPDATE HRMS.short_leave_tour_req
-               SET status         = 'P',
-                   request_status = 'F',
-                   current_stage  = 'PENDING_HOD',
-                   upd_date       = SYSDATE,
-                   upd_by         = p_actor_id
-             WHERE id = p_id;
-        ELSE
-            -- No supervisor found, auto-approve or route to HR
-            UPDATE HRMS.short_leave_tour_req
-               SET status         = 'A',
-                   request_status = 'A',
-                   current_stage  = 'APPROVED',
-                   upd_date       = SYSDATE,
-                   upd_by         = p_actor_id
-             WHERE id = p_id;
-
-            -- Cover late-in or early-out in ATTENDANCE_DETAILS if attendance row exists
-            apply_attendance_coverage(p_id);
-        END IF;
-
-    EXCEPTION WHEN NO_DATA_FOUND THEN
-        RAISE_APPLICATION_ERROR(-20858, 'Short leave request not found.');
+        check_history(p_id, l_company);
+    EXCEPTION WHEN OTHERS THEN
+        ROLLBACK TO sl_submit_start;
+        RAISE;
     END submit_request;
 
     -- ========================================================================
-    -- 3. PROCESS APPROVAL
+    -- 3. TAKE ACTION (APPROVE / REJECT / RECORD) — Follows PKG_LEAVE_APPROVAL
+    --    - RP APPROVE: promotes all eligible final candidates (HOD/PLANT_HEAD/MD) to PENDING
+    --    - Final APPROVE: cancels competing finals, promotes HRD (LEAVE_RECORD) to PENDING,
+    --      sets request Approved ('A'/'A'), and applies attendance coverage
+    --    - REJECT: cancels remaining PENDING/WAITING steps (including HRD), sets Rejected ('R')
+    --    - RECORD (HRD only, after final approval): marks LEAVE_RECORD as RECORDED
     -- ========================================================================
-    PROCEDURE process_approval
+    PROCEDURE take_action
     (
-        p_history_id IN NUMBER,
-        p_action     IN VARCHAR2, -- 'APPROVED' or 'REJECTED'
+        p_req_id     IN NUMBER,
+        p_company_id IN NUMBER,
         p_actor_id   IN NUMBER,
-        p_comments   IN VARCHAR2
+        p_action     IN VARCHAR2,
+        p_comments   IN VARCHAR2 DEFAULT NULL
     )
     IS
-        l_req_id     NUMBER;
-        l_step_no    NUMBER;
-        l_level      VARCHAR2(50);
-        l_next_count NUMBER;
+        l_rec     HRMS.short_leave_tour_req%ROWTYPE;
+        l_step    HRMS.short_leave_app_history%ROWTYPE;
+        l_company NUMBER;
+        l_action  VARCHAR2(20) := UPPER(TRIM(p_action));
     BEGIN
-        SELECT req_id, step_no, approver_level
-          INTO l_req_id, l_step_no, l_level
+        SAVEPOINT sl_action_start;
+        check_actor(p_actor_id);
+
+        -- Normalize friendly action aliases
+        IF l_action = 'APPROVED' THEN
+            l_action := 'APPROVE';
+        ELSIF l_action = 'REJECTED' THEN
+            l_action := 'REJECT';
+        ELSIF l_action = 'RECORDED' THEN
+            l_action := 'RECORD';
+        END IF;
+
+        IF l_action IS NULL OR l_action NOT IN ('APPROVE', 'REJECT', 'RECORD') THEN
+            RAISE_APPLICATION_ERROR(-20859, 'Invalid action. Use APPROVE, REJECT, or RECORD.');
+        END IF;
+        IF LENGTHB(p_comments) > 500 THEN
+            RAISE_APPLICATION_ERROR(-20811, 'Comments must fit within 500 bytes.');
+        END IF;
+
+        -- Serialize all candidates on parent request so only one decision wins
+        SELECT *
+          INTO l_rec
+          FROM HRMS.short_leave_tour_req
+         WHERE id = p_req_id
+           FOR UPDATE;
+
+        SELECT com_id INTO l_company FROM HRMS.employees WHERE id = l_rec.empid;
+        IF p_company_id IS NULL OR l_company IS NULL OR l_company <> p_company_id THEN
+            RAISE_APPLICATION_ERROR(-20805, 'Request does not belong to the selected company.');
+        END IF;
+
+        check_history(p_req_id, p_company_id);
+
+        SELECT *
+          INTO l_step
           FROM HRMS.short_leave_app_history
-         WHERE id = p_history_id
+         WHERE req_id          = p_req_id
+           AND com_id          = p_company_id
+           AND approver_id     = p_actor_id
+           AND approval_status = 'PENDING'
+           FOR UPDATE;
+
+        IF l_action = 'RECORD' THEN
+            IF l_step.approver_level <> 'LEAVE_RECORD'
+               OR NVL(l_rec.status, '#') <> 'A'
+               OR NVL(l_rec.request_status, '#') <> 'A' THEN
+                RAISE_APPLICATION_ERROR(-20813, 'HRD can record only after a final HOD, Plant Head, or MD approval.');
+            END IF;
+        ELSE
+            IF l_step.approver_level = 'LEAVE_RECORD'
+               OR NVL(l_rec.status, '#') <> 'P'
+               OR NVL(l_rec.request_status, '#') <> 'F'
+               OR l_rec.empid = p_actor_id THEN
+                RAISE_APPLICATION_ERROR(-20814, 'This request is not available for your approval.');
+            END IF;
+        END IF;
+
+        UPDATE HRMS.short_leave_app_history
+           SET approval_status = CASE l_action
+                                     WHEN 'APPROVE' THEN 'APPROVED'
+                                     WHEN 'REJECT'  THEN 'REJECTED'
+                                     ELSE 'RECORDED'
+                                 END,
+               approval_date   = SYSDATE,
+               comments        = p_comments,
+               upd_date        = SYSDATE,
+               upd_by          = p_actor_id
+         WHERE id              = l_step.id
            AND approval_status = 'PENDING';
 
-        IF p_action = 'REJECTED' THEN
-            -- Update current step to REJECTED
-            UPDATE HRMS.short_leave_app_history
-               SET approval_status = 'REJECTED',
-                   approval_date   = SYSDATE,
-                   comments        = p_comments,
-                   upd_date        = SYSDATE,
-                   upd_by          = p_actor_id
-             WHERE id = p_history_id;
+        IF SQL%ROWCOUNT <> 1 THEN
+            RAISE_APPLICATION_ERROR(-20815, 'Approval history is inconsistent; no action was saved.');
+        END IF;
 
-            -- Cancel any remaining waiting steps
+        IF l_action = 'REJECT' THEN
             UPDATE HRMS.short_leave_app_history
                SET approval_status = 'CANCELLED',
                    upd_date        = SYSDATE,
                    upd_by          = p_actor_id
-             WHERE req_id = l_req_id
-               AND approval_status = 'WAITING';
+             WHERE req_id          = p_req_id
+               AND approval_status IN ('PENDING', 'WAITING');
 
-            -- Update main request to Rejected
-            UPDATE HRMS.short_leave_tour_req
-               SET status         = 'R',
-                   request_status = 'R',
-                   current_stage  = 'REJECTED',
-                   upd_date       = SYSDATE,
-                   upd_by         = p_actor_id
-             WHERE id = l_req_id;
-
-        ELSIF p_action = 'APPROVED' THEN
-            -- Mark current step as APPROVED
+        ELSIF l_action = 'APPROVE' AND l_step.approver_level = 'RP' THEN
             UPDATE HRMS.short_leave_app_history
-               SET approval_status = 'APPROVED',
-                   approval_date   = SYSDATE,
-                   comments        = p_comments,
+               SET approval_status = 'PENDING',
                    upd_date        = SYSDATE,
                    upd_by          = p_actor_id
-             WHERE id = p_history_id;
+             WHERE req_id          = p_req_id
+               AND approval_status = 'WAITING'
+               AND approver_level  IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR');
 
-            -- Check if there is a next WAITING step
-            SELECT COUNT(*) INTO l_next_count
-              FROM HRMS.short_leave_app_history
-             WHERE req_id = l_req_id
+            IF SQL%ROWCOUNT < 1 THEN
+                RAISE_APPLICATION_ERROR(-20816, 'An eligible final approver is required after RP recommendation.');
+            END IF;
+
+        ELSIF l_action = 'APPROVE' THEN
+            -- Final approver wins: cancel other competing final approvers and activate HRD recording
+            UPDATE HRMS.short_leave_app_history
+               SET approval_status = 'CANCELLED',
+                   upd_date        = SYSDATE,
+                   upd_by          = p_actor_id
+             WHERE req_id          = p_req_id
+               AND approval_status = 'PENDING'
+               AND approver_level  IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR');
+
+            UPDATE HRMS.short_leave_app_history
+               SET approval_status = 'PENDING',
+                   upd_date        = SYSDATE,
+                   upd_by          = p_actor_id
+             WHERE req_id          = p_req_id
+               AND approver_level  = 'LEAVE_RECORD'
                AND approval_status = 'WAITING';
 
-            IF l_next_count > 0 THEN
-                -- Promote lowest WAITING step to PENDING
-                UPDATE HRMS.short_leave_app_history
-                   SET approval_status = 'PENDING',
-                       upd_date        = SYSDATE,
-                       upd_by          = p_actor_id
-                 WHERE req_id = l_req_id
-                   AND step_no = (
-                       SELECT MIN(step_no)
-                         FROM HRMS.short_leave_app_history
-                        WHERE req_id = l_req_id
-                          AND approval_status = 'WAITING'
-                   );
-
-                UPDATE HRMS.short_leave_tour_req
-                   SET current_stage = 'PENDING_NEXT',
-                       upd_date      = SYSDATE,
-                       upd_by        = p_actor_id
-                 WHERE id = l_req_id;
-            ELSE
-                -- All steps completed -> FINAL APPROVAL!
-                UPDATE HRMS.short_leave_tour_req
-                   SET status         = 'A',
-                       request_status = 'A',
-                       current_stage  = 'APPROVED',
-                       upd_date       = SYSDATE,
-                       upd_by         = p_actor_id
-                 WHERE id = l_req_id;
-
-                -- Cover late-in or early-out in ATTENDANCE_DETAILS if attendance row exists
-                apply_attendance_coverage(l_req_id);
+            IF SQL%ROWCOUNT <> 1 THEN
+                RAISE_APPLICATION_ERROR(-20816, 'Exactly one HRD recording step is required.');
             END IF;
-        ELSE
-            RAISE_APPLICATION_ERROR(-20859, 'Invalid approval action: ' || p_action);
         END IF;
 
+        UPDATE HRMS.short_leave_tour_req
+           SET status         = CASE
+                                    WHEN l_action = 'REJECT' THEN 'R'
+                                    WHEN l_action = 'RECORD' OR l_step.approver_level <> 'RP' THEN 'A'
+                                    ELSE 'P'
+                                END,
+               request_status = CASE
+                                    WHEN l_action = 'REJECT' THEN 'R'
+                                    WHEN l_action = 'RECORD' OR l_step.approver_level <> 'RP' THEN 'A'
+                                    ELSE 'F'
+                                END,
+               current_stage  = CASE
+                                    WHEN l_action = 'REJECT' THEN 'REJECTED'
+                                    WHEN l_action = 'RECORD' THEN 'RECORDED'
+                                    WHEN l_step.approver_level = 'RP' THEN 'PENDING_FINAL'
+                                    ELSE 'PENDING_HRD_RECORD'
+                                END,
+               upd_date       = SYSDATE,
+               upd_by         = p_actor_id
+         WHERE id = p_req_id;
+
+        check_history(p_req_id, l_company);
+
+        -- On final approval, immediately apply late-in / early-out coverage on ATTENDANCE_DETAILS
+        IF l_action = 'APPROVE'
+           AND l_step.approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR')
+        THEN
+            apply_attendance_coverage(p_req_id);
+        END IF;
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            ROLLBACK TO sl_action_start;
+            RAISE_APPLICATION_ERROR(-20860, 'No pending action is assigned to you for this request and company.');
+        WHEN TOO_MANY_ROWS THEN
+            ROLLBACK TO sl_action_start;
+            RAISE_APPLICATION_ERROR(-20818, 'Duplicate pending assignments for one actor require administrator review.');
+        WHEN OTHERS THEN
+            ROLLBACK TO sl_action_start;
+            RAISE;
+    END take_action;
+
+    -- ========================================================================
+    -- 3b. PROCESS APPROVAL BY HISTORY_ID (Backward-compatible APEX wrapper)
+    -- ========================================================================
+    PROCEDURE process_approval
+    (
+        p_history_id IN NUMBER,
+        p_action     IN VARCHAR2,
+        p_actor_id   IN NUMBER,
+        p_comments   IN VARCHAR2 DEFAULT NULL
+    )
+    IS
+        l_req_id NUMBER;
+        l_com_id NUMBER;
+    BEGIN
+        SELECT req_id, com_id
+          INTO l_req_id, l_com_id
+          FROM HRMS.short_leave_app_history
+         WHERE id              = p_history_id
+           AND approver_id     = p_actor_id
+           AND approval_status = 'PENDING';
+
+        take_action(
+            p_req_id     => l_req_id,
+            p_company_id => l_com_id,
+            p_actor_id   => p_actor_id,
+            p_action     => p_action,
+            p_comments   => p_comments
+        );
     EXCEPTION WHEN NO_DATA_FOUND THEN
-        RAISE_APPLICATION_ERROR(-20860, 'Pending approval task not found or already processed.');
+        RAISE_APPLICATION_ERROR(-20860, 'Pending approval or HRD record task not found or already processed.');
     END process_approval;
 
     -- ========================================================================
@@ -479,7 +814,7 @@ IS
            SET status         = 'C',
                request_status = 'C',
                current_stage  = 'CANCELLED',
-               comments       = NVL(comments, '') || ' [Cancelled: ' || p_reason || ']',
+               comments       = SUBSTR(NVL(comments, '') || ' [Cancelled: ' || p_reason || ']', 1, 500),
                upd_date       = SYSDATE,
                upd_by         = p_actor_id
          WHERE id     = p_id
@@ -494,7 +829,7 @@ IS
            SET approval_status = 'CANCELLED',
                upd_date        = SYSDATE,
                upd_by          = p_actor_id
-         WHERE req_id = p_id
+         WHERE req_id          = p_id
            AND approval_status IN ('PENDING', 'WAITING');
     END cancel_request;
 
@@ -608,7 +943,7 @@ IS
         SELECT *
           INTO l_rec
           FROM HRMS.short_leave_tour_req
-         WHERE id = p_req_id
+         WHERE id     = p_req_id
            AND status = 'A';
 
         IF l_rec.in_time IS NULL OR l_rec.out_time IS NULL OR l_rec.out_time <= l_rec.in_time THEN

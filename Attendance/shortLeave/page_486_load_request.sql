@@ -29,12 +29,12 @@ BEGIN
         END;
 
         BEGIN
-            SELECT *
+            SELECT r.*
               INTO l_rec
-              FROM HRMS.short_leave_tour_req
-             WHERE id = l_id
-               AND empid = :USER_ID
-               AND (:G_COM_ID IS NULL OR com_id = :G_COM_ID);
+              FROM HRMS.short_leave_tour_req r
+             WHERE r.id = l_id
+               AND r.empid = :USER_ID
+               AND (:G_COM_ID IS NULL OR r.com_id = :G_COM_ID);
         EXCEPTION WHEN NO_DATA_FOUND THEN
             RAISE_APPLICATION_ERROR(-20858, 'Short leave / tour request not found or access denied.');
         END;
@@ -55,8 +55,8 @@ BEGIN
         :P486_ESTIMATED_EXPENSE  := l_rec.estimated_expense;
         :P486_CONTACT_DURING_ABS := l_rec.contact_during_abs;
 
-        -- Only Draft requests are editable; all submitted/processed requests are strictly Read-Only
-        IF l_rec.status = 'D' AND l_rec.request_status = 'D' THEN
+        -- Only applicant's own Draft requests are editable; all other views are strictly Read-Only
+        IF l_rec.empid = :USER_ID AND l_rec.status = 'D' AND l_rec.request_status = 'D' THEN
             :P486_READONLY := 'N';
         ELSE
             :P486_READONLY := 'Y';
