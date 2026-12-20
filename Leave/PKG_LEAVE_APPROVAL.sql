@@ -376,8 +376,9 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         END IF;
         IF l_request.l_start_date IS NULL OR l_request.l_end_date IS NULL
            OR TRUNC(l_request.l_end_date) < TRUNC(l_request.l_start_date)
-           OR l_request.proposed_days IS NULL OR l_request.proposed_days <= 0 THEN
-            RAISE_APPLICATION_ERROR(-20826, 'Valid leave dates and positive proposed days are required.');
+           OR l_request.proposed_days IS NULL OR l_request.proposed_days <= 0
+           OR l_request.proposed_days <> TRUNC(l_request.proposed_days) THEN
+            RAISE_APPLICATION_ERROR(-20826, 'Valid leave dates and positive whole-number proposed days are required.');
         END IF;
         SELECT COUNT(*) INTO l_count FROM leave_app_history WHERE leave_id = p_leave_id;
         IF l_count <> 0 THEN

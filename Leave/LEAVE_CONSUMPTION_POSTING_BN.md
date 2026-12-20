@@ -9,7 +9,8 @@ POST_LEAVE_CONSUMPTION call করে। RP recommendation এবং HRD RECORD-
 
 - Balance যথেষ্ট না হলে final approval বন্ধ হবে। Request F/F এবং final
   candidates pending অবস্থায় থাকবে; approval/history/consumption একসঙ্গে rollback হবে।
-- CONSUMED_DAYS = approved PROPOSED_DAYS। Half-day হলে যেমন 0.5 সেভ হবে।
+- CONSUMED_DAYS = approved PROPOSED_DAYS। শুধু পূর্ণ দিন (whole number days)
+  গ্রহণযোগ্য; ভগ্নাংশ (যেমন 0.5) submit বা final approval-এ অনুমোদিত নয়।
 - CONSUM_YEAR = L_START_DATE-এর calendar year। December–January leave হলেও
   পুরো quantity start year-এ যাবে; year অনুযায়ী ভাগ হবে না।
 - ALLOCATED_DAYS মোট allocation হিসেবেই থাকবে। এর থেকে deduct করে আবার

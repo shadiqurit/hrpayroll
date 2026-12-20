@@ -314,8 +314,8 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_for_late AS
                    le.com_id,
                    le.late_count,
                    le.calc_days,
-                   LEAST(le.calc_days, GREATEST(0, ROUND(NVL(cb.cl_avail_raw, 0), 2))) AS cl_take,
-                   GREATEST(0, ROUND(NVL(eb.el_avail_raw, 0), 2)) AS el_avail
+                   LEAST(le.calc_days, FLOOR(GREATEST(0, NVL(cb.cl_avail_raw, 0)))) AS cl_take,
+                   FLOOR(GREATEST(0, NVL(eb.el_avail_raw, 0))) AS el_avail
               FROM late_emps le
               LEFT JOIN cl_bal cb ON cb.empid = le.empid
               LEFT JOIN el_bal eb ON eb.empid = le.empid
@@ -326,12 +326,8 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_for_late AS
                    s.late_count,
                    s.calc_days,
                    s.cl_take,
-                   LEAST(ROUND(s.calc_days - s.cl_take, 2), s.el_avail) AS el_take,
-                   ROUND(
-                       ROUND(s.calc_days - s.cl_take, 2)
-                       - LEAST(ROUND(s.calc_days - s.cl_take, 2), s.el_avail),
-                       2
-                   ) AS lwp_take
+                   LEAST(s.calc_days - s.cl_take, s.el_avail) AS el_take,
+                   (s.calc_days - s.cl_take) - LEAST(s.calc_days - s.cl_take, s.el_avail) AS lwp_take
               FROM step1_cl s
         )
         SELECT w.empid,
@@ -423,8 +419,9 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_for_late AS
         IF l_target_type IS NULL OR l_target_type NOT IN ('CL', 'EL', 'LWP') THEN
             RAISE_APPLICATION_ERROR(-20853, 'Leave type must be CL, EL, or LWP.');
         END IF;
-        IF p_deduct_days IS NULL OR p_deduct_days < 0 THEN
-            RAISE_APPLICATION_ERROR(-20854, 'Deduct days must be zero or positive.');
+        IF p_deduct_days IS NULL OR p_deduct_days < 0
+           OR p_deduct_days <> TRUNC(p_deduct_days) THEN
+            RAISE_APPLICATION_ERROR(-20854, 'Deduct days must be zero or a positive whole number.');
         END IF;
 
         BEGIN
@@ -486,7 +483,7 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_for_late AS
                      WHERE lfl_id = l_existing_id;
                 ELSE
                     UPDATE HRMS.leave_for_late
-                       SET deduct_days  = ROUND(l_existing_dy + p_deduct_days, 2),
+                       SET deduct_days  = ROUND(l_existing_dy + p_deduct_days, 0),
                            salary_month = NVL(l_sal_month, salary_month),
                            is_adjusted  = 'Y',
                            status       = 'ADJUSTED',

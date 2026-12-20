@@ -191,8 +191,9 @@ for (const ym of ['2025-06', '2025-09', '2025-12', '2026-07', '2026-08', '2026-1
 }
 
 // Emp 5001: Waterfall test! CL avail = 1, EL avail = 1.5, Gross Salary = 30000
-// In 202611: 9 late days => 3 penalty days => splits into CL=1, EL=1.5, LWP=0.5!
-// In 202612: 3 late days => 1 penalty day  => CL=0, EL=0 => pure LWP=1!
+// Whole-day deduction rule: only full integer days are deducted from each bucket!
+// In 202611: 9 late days => 3 penalty days => CL=1, EL=1 (leaving 0.5 EL untouched), LWP=1!
+// In 202612: 3 late days => 1 penalty day  => CL=0, EL=0.5 (<1 full day) => pure LWP=1!
 db.exec(`
 INSERT INTO employees VALUES (5001, 'IPI-005001', 'OLD-5001', 1, 1);
 INSERT INTO v_emp VALUES (5001, 'IPI-005001', 'WATERFALL TEST EMP', 'Ops', 'OFFICER', 'CONFIRMED');
@@ -221,13 +222,13 @@ for (const m of [202506, 202509, 202512, 202607, 202608, 202611, 202612]) {
 // Re-run 202611 idempotently (must NOT double-deduct or alter splits!)
 generateMonth(202611);
 
-// Verify Emp 5001 waterfall splits in 202611 & 202612
+// Verify Emp 5001 waterfall splits in 202611 & 202612 (all whole-number days)
 const lfl5001 = db.prepare(`SELECT deduct_month, leave_type, deduct_days, salary_month FROM leave_for_late WHERE empid=5001 ORDER BY deduct_month, CASE leave_type WHEN 'CL' THEN 1 WHEN 'EL' THEN 2 ELSE 3 END`).all().map(r => ({ ...r }));
 assert.deepEqual(lfl5001, [
-    { deduct_month: 202611, leave_type: 'CL',  deduct_days: 1,   salary_month: null },
-    { deduct_month: 202611, leave_type: 'EL',  deduct_days: 1.5, salary_month: null },
-    { deduct_month: 202611, leave_type: 'LWP', deduct_days: 0.5, salary_month: 202611 },
-    { deduct_month: 202612, leave_type: 'LWP', deduct_days: 1,   salary_month: 202612 },
+    { deduct_month: 202611, leave_type: 'CL',  deduct_days: 1, salary_month: null },
+    { deduct_month: 202611, leave_type: 'EL',  deduct_days: 1, salary_month: null },
+    { deduct_month: 202611, leave_type: 'LWP', deduct_days: 1, salary_month: 202611 },
+    { deduct_month: 202612, leave_type: 'LWP', deduct_days: 1, salary_month: 202612 },
 ]);
 
 // Test HR manual adjustment protection: shift 202611 LWP salary_month to 202612 & mark ADJUSTED
@@ -293,25 +294,25 @@ assert.deepEqual(
     ]
 );
 
-// Verify Emp 5001 on Page 449 (CL exhausted -> EL exhausted -> LWP with shifted salary month!)
+// Verify Emp 5001 on Page 449 (CL exhausted -> EL whole-day cap -> LWP with shifted salary month!)
 const r5001 = runPage449(5001);
 assert.deepEqual(r5001.summary.CL, { acquired: 10, taken: 10, available: 0 });
-assert.deepEqual(r5001.summary.EL, { acquired: 10, taken: 10, available: 0 });
-assert.equal(r5001.summary.LWP, 1.5);
+assert.deepEqual(r5001.summary.EL, { acquired: 10, taken: 9.5, available: 0.5 });
+assert.equal(r5001.summary.LWP, 2);
 assert.deepEqual(
     r5001.lateRows.map(r => [r.month_label, r.leave_days, r.leave_type_label]),
     [
-        ['Dec, 2026', 1,   'LWP'],
-        ['Nov, 2026', 1,   'Casual'],
-        ['Nov, 2026', 1.5, 'Earned'],
-        ['Nov, 2026', 0.5, 'LWP (Sal: Dec, 2026)'],
+        ['Dec, 2026', 1, 'LWP'],
+        ['Nov, 2026', 1, 'Casual'],
+        ['Nov, 2026', 1, 'Earned'],
+        ['Nov, 2026', 1, 'LWP (Sal: Dec, 2026)'],
     ]
 );
 
 // Verify cancelling a record removes it from Page 449 and restores balance
 db.prepare(`UPDATE leave_for_late SET status='CANCELLED', is_adjusted='Y' WHERE empid=5001 AND deduct_month=202612 AND leave_type='LWP'`).run();
 const r5001AfterCancel = runPage449(5001);
-assert.equal(r5001AfterCancel.summary.LWP, 0.5);
+assert.equal(r5001AfterCancel.summary.LWP, 1);
 assert.equal(r5001AfterCancel.lateRows.length, 3);
 
 console.log('PASS: All LEAVE_FOR_LATE waterfall, adjustment, and Page 449 report SQL checks passed.');

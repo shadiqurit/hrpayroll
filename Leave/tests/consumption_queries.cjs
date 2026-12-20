@@ -94,6 +94,9 @@ function post(id, actor = 102) {
     if (Object.values(query(activeActor, values)[0])[0] !== 1) throw new Error('Inactive actor');
     const final = Object.values(query(finalActor, values)[0]);
     if (final[0] !== 1 || final[1] !== 1) throw new Error('Wrong final actor');
+    if (req.proposed_days == null || req.proposed_days <= 0 || req.proposed_days !== Math.trunc(req.proposed_days)) {
+        throw new Error('Whole-number proposed days required');
+    }
     values.l_type = resolveType(req.leave_type, company);
     values.l_year = Number(req.l_start_date.slice(0, 4));
     const accounts = query(allocation, values);
@@ -128,13 +131,14 @@ post(1001);
 assert.deepEqual(Object.values(balance()), [5,5], 'Retry does not spend twice');
 assert.throws(() => db.prepare('INSERT INTO leave_consumption(leave_id,consumed_days,consum_year) VALUES(1001,3,2099)').run(), /UNIQUE/);
 assert.throws(() => db.prepare('INSERT INTO leave_consumption(leave_id,consumed_days) VALUES(1002,1)').run(), /CHECK/);
+assert.match(source, /proposed_days\s*<>\s*TRUNC\(l_request\.proposed_days\)/i, 'POST_LEAVE_CONSUMPTION enforces whole-number days');
 request(1002,0.5,'2099-02-01','2099-02-01');
-post(1002);
-assert.deepEqual(Object.values(balance()), [4.5,5.5]);
-request(1003,4.5,'2099-03-01','2099-03-05');
+assert.throws(() => post(1002), /Whole-number proposed days required/);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave_id=1002').get().n, 0);
+request(1003,5,'2099-03-01','2099-03-05');
 post(1003);
-assert.deepEqual(Object.values(balance()), [0,10], 'Exact remaining balance is allowed');
-request(1004,0.5,'2099-04-01','2099-04-01');
+assert.deepEqual(Object.values(balance()), [0,10], 'Exact remaining whole-day balance is allowed');
+request(1004,1,'2099-04-01','2099-04-01');
 assert.throws(() => post(1004), /Insufficient balance/);
 assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave_id=1004').get().n, 0);
 request(1005,1,'2200-01-01','2200-01-01');
@@ -177,4 +181,4 @@ assert.deepEqual(Object.values(balance()),[0,10]);
 post(1001);
 assert.deepEqual(Object.values(balance()),[0,10], 'Retry remains harmless even after the rest of the balance is spent');
 db.close();
-console.log('PASS: actual type lookup, allocation/consumption SQL, full start-year charge, fractional/exact balance, insufficient/missing allocation, safe retries, unique link, manual duplicate/mismatch checks and live balance totals. Oracle execution/locking remains unverified.');
+console.log('PASS: actual type lookup, allocation/consumption SQL, full start-year charge, whole-day/exact balance, insufficient/missing allocation, safe retries, unique link, manual duplicate/mismatch checks and live balance totals. Oracle execution/locking remains unverified.');

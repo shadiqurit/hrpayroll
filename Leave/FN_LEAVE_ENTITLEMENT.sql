@@ -59,9 +59,9 @@ BEGIN
         END IF;
 
         IF v_code = 'SL' THEN
-            RETURN ROUND(14 * v_months / 12, 2);
+            RETURN ROUND(14 * v_months / 12, 0);
         END IF;
-        RETURN ROUND(10 * v_months / 12, 2);
+        RETURN ROUND(10 * v_months / 12, 0);
     END IF;
 
     FOR i IN 1 .. 12 LOOP
@@ -78,7 +78,7 @@ BEGIN
             IF p_rl_all_employees = 1 OR p_emp_type = 3
                OR (p_dob IS NOT NULL AND
                    ADD_MONTHS(TRUNC(p_dob), 720) <= v_cutoff - 1) THEN
-                RETURN ROUND(15 * v_months / 12, 2);
+                RETURN ROUND(15 * v_months / 12, 0);
             END IF;
             RETURN 0;
         ELSE RETURN 0;

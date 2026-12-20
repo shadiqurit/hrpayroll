@@ -138,19 +138,22 @@ completed service months remaining from JOIN_DATE through December 31 of
 boundary is January 1 of the following year. Allocate this amount as soon as
 the employee joins, without waiting for those months to elapse. Allocation
 does not increase each month for SL/CL. Missing or future join dates receive
-zero. Amounts are rounded to two decimal places.
+zero. Amounts are rounded to the nearest whole day (`ROUND(..., 0)`).
 
 | Join date in the selected year | Remaining months used | CL upfront | SL upfront |
 | --- | ---: | ---: | ---: |
 | Prior year or January 1-14 | 12 | 10 | 14 |
-| January 15 | 11 | 9.17 | 12.83 |
-| April 1 | 9 | 7.5 | 10.5 |
+| January 15 | 11 | 9 | 13 |
+| March 1 | 10 | 8 | 12 |
+| April 1 | 9 | 8 | 11 |
+| June 1 | 7 | 6 | 8 |
 | July 1 | 6 | 5 | 7 |
-| December 1 | 1 | 0.83 | 1.17 |
+| December 1 | 1 | 1 | 1 |
 
 RL retains its separate elapsed-completed-service-month proration from the
-later of JOIN_DATE and January 1 using Oracle ADD_MONTHS anniversaries. Partial
-months earn nothing for RL. Six completed months give eligible RL 7.5.
+later of JOIN_DATE and January 1 using Oracle ADD_MONTHS anniversaries,
+rounded to the nearest whole day (`ROUND(..., 0)`). Partial months earn nothing
+for RL. Six completed months give eligible RL 8.
 
 `T_EMP_TYP.ID = 2` uses the confirmed EL cap when CONF_DATE is on or before
 the last service day being evaluated in that calendar month. Earlier months

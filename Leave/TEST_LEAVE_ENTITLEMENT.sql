@@ -42,7 +42,7 @@ BEGIN
     check_days('Six month confirmed EL', 15, DATE '2026-01-01', 'EL', DATE '2026-06-30');
     check_days('Six month contractual EL', 12, DATE '2026-01-01', 'EL', DATE '2026-06-30', 3);
     check_days('Contractual annual RL', 15, DATE '2020-01-01', 'RL', p_type => 3);
-    check_days('Six month contractual RL', 7.5, DATE '2026-01-01', 'RL', DATE '2026-06-30', 3);
+    check_days('Six month contractual RL', 8, DATE '2026-01-01', 'RL', DATE '2026-06-30', 3);
     check_days('RL for all override', 15, DATE '2020-01-01', 'RL', p_rl => 1);
     check_days('Ineligible RL', 0, DATE '2020-01-01', 'RL', p_rl => 0);
     check_days('Age exactly 60', 0, DATE '2020-01-01', 'EL', DATE '2026-06-30', 2, DATE '1966-06-30');
@@ -52,7 +52,7 @@ BEGIN
     check_days('60+ retains CL', 10, DATE '2020-01-01', 'CL', p_dob => DATE '1960-01-01');
     check_days('60+ retains RL', 15, DATE '2020-01-01', 'RL', p_dob => DATE '1960-01-01');
     check_days('New joiner annual proration', 5, DATE '2026-07-01', 'CL');
-    check_days('January 15 remaining-year CL', 9.17, DATE '2026-01-15', 'CL', DATE '2026-07-14');
+    check_days('January 15 remaining-year CL', 9, DATE '2026-01-15', 'CL', DATE '2026-07-14');
     check_days('Partial join month plus February milestone', 2, DATE '2026-01-15', 'EL', DATE '2026-02-13');
     check_days('Late January join earns February day 24 milestone', 2, DATE '2026-01-30', 'EL', DATE '2026-02-27');
     check_days('Calendar months reset independently', 4.5, DATE '2026-01-30', 'EL', DATE '2026-03-28');
@@ -71,16 +71,20 @@ BEGIN
     check_days('Recent prior-year joiner full SL', 14, DATE '2025-12-20', 'SL', DATE '2026-01-01');
     check_days('January 14 full CL', 10, DATE '2026-01-14', 'CL', DATE '2026-01-14');
     check_days('January 14 full SL', 14, DATE '2026-01-14', 'SL', DATE '2026-01-14');
-    check_days('January 15 prorated CL upfront', 9.17, DATE '2026-01-15', 'CL', DATE '2026-01-15');
-    check_days('January 15 prorated SL upfront', 12.83, DATE '2026-01-15', 'SL', DATE '2026-01-15');
+    check_days('January 15 prorated CL upfront', 9, DATE '2026-01-15', 'CL', DATE '2026-01-15');
+    check_days('January 15 prorated SL upfront', 13, DATE '2026-01-15', 'SL', DATE '2026-01-15');
+    check_days('March joiner ten months CL', 8, DATE '2026-03-01', 'CL', DATE '2026-03-01');
+    check_days('March joiner ten months SL', 12, DATE '2026-03-01', 'SL', DATE '2026-03-01');
+    check_days('June joiner seven months CL', 6, DATE '2026-06-01', 'CL', DATE '2026-06-01');
+    check_days('June joiner seven months SL', 8, DATE '2026-06-01', 'SL', DATE '2026-06-01');
     check_days('July joiner half CL upfront', 5, DATE '2026-07-01', 'CL', DATE '2026-07-01');
     check_days('July joiner half SL upfront', 7, DATE '2026-07-01', 'SL', DATE '2026-07-01');
-    check_days('April joiner nine months CL', 7.5, DATE '2026-04-01', 'CL', DATE '2026-04-01');
-    check_days('April joiner nine months SL', 10.5, DATE '2026-04-01', 'SL', DATE '2026-04-01');
+    check_days('April joiner nine months CL', 8, DATE '2026-04-01', 'CL', DATE '2026-04-01');
+    check_days('April joiner nine months SL', 11, DATE '2026-04-01', 'SL', DATE '2026-04-01');
     check_days('Future joiner gets no upfront CL', 0, DATE '2026-07-01', 'CL', DATE '2026-06-30');
     check_days('Future joiner gets no upfront SL', 0, DATE '2026-07-01', 'SL', DATE '2026-06-30');
-    check_days('December 1 one month CL', 0.83, DATE '2026-12-01', 'CL', DATE '2026-12-01');
-    check_days('December 1 one month SL', 1.17, DATE '2026-12-01', 'SL', DATE '2026-12-01');
+    check_days('December 1 one month CL', 1, DATE '2026-12-01', 'CL', DATE '2026-12-01');
+    check_days('December 1 one month SL', 1, DATE '2026-12-01', 'SL', DATE '2026-12-01');
     check_days('Selected prior year CL uses its year end', 5, DATE '2025-07-01', 'CL', p_year => 2025);
     check_days('Selected future year CL not yet available', 0, DATE '2020-01-01', 'CL', p_year => 2027);
 
