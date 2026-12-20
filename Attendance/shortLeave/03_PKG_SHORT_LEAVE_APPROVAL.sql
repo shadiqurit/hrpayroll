@@ -92,6 +92,20 @@ IS
         p_id       IN NUMBER,
         p_actor_id IN NUMBER
     );
+
+    -- Server-side Form Validation for APEX Page 486 (returns error text, or NULL if valid)
+    FUNCTION validate_request
+    (
+        p_id                IN VARCHAR2,
+        p_company_id        IN NUMBER,
+        p_empid             IN NUMBER,
+        p_req_category      IN VARCHAR2,
+        p_req_date          IN VARCHAR2,
+        p_in_time           IN VARCHAR2,
+        p_out_time          IN VARCHAR2,
+        p_reason            IN VARCHAR2,
+        p_estimated_expense IN VARCHAR2 DEFAULT NULL
+    ) RETURN VARCHAR2;
 END pkg_short_leave_approval;
 /
 
@@ -159,26 +173,84 @@ IS
             RAISE_APPLICATION_ERROR(-20821, 'Multiple active reporting-person assignments for applicant.');
     END;
 
-    -- Private helper: Resolve active Department Head (HOD) from HOD (matches PKG_LEAVE_APPROVAL)
-    FUNCTION department_head(p_empid NUMBER, p_company_id NUMBER) RETURN NUMBER IS
-        l_id NUMBER;
+    -- Private helper: Check if an employee holds active DEPT_HEAD role in V_LEAVE_ROLES
+    FUNCTION is_v_dept_head(p_empid NUMBER, p_company_id NUMBER) RETURN BOOLEAN IS
+        l_count NUMBER;
     BEGIN
-        SELECT h.hod_id
-          INTO l_id
-          FROM HRMS.hod h
-          JOIN HRMS.employees head_emp ON head_emp.id = h.hod_id
-         WHERE h.dept_id = (SELECT dept_id FROM HRMS.employees WHERE id = p_empid)
-           AND head_emp.com_id = p_company_id
-           AND UPPER(TRIM(h.status)) = 'ACTIVE';
-        RETURN l_id;
+        IF p_empid IS NULL THEN
+            RETURN FALSE;
+        END IF;
+
+        SELECT COUNT(*)
+          INTO l_count
+          FROM HRMS.v_leave_roles v
+         WHERE v.id = p_empid
+           AND (p_company_id IS NULL OR v.company_id = p_company_id)
+           AND UPPER(TRIM(v.role_code)) = 'DEPT_HEAD'
+           AND UPPER(TRIM(v.active_yn)) = 'Y';
+
+        RETURN l_count > 0;
+    END;
+
+    -- Private helper: Resolve active Department Head (HOD)
+    --   1) HRMS.HOD matching applicant's DEPT_ID in applicant's company (status ACTIVE/1/Y)
+    --   2) HRMS.HOD matching applicant's DEPT_ID across companies (only if unique active HOD)
+    --   3) Fallback: applicant's active RP if that person holds DEPT_HEAD in V_LEAVE_ROLES
+    FUNCTION department_head(p_empid NUMBER, p_company_id NUMBER, p_rp_id NUMBER DEFAULT NULL) RETURN NUMBER IS
+        l_id      NUMBER;
+        l_dept_id NUMBER;
+    BEGIN
+        SELECT dept_id INTO l_dept_id FROM HRMS.employees WHERE id = p_empid;
+
+        IF l_dept_id IS NOT NULL THEN
+            -- 1. Same-company active HOD for this department
+            BEGIN
+                SELECT h.hod_id
+                  INTO l_id
+                  FROM HRMS.hod h
+                  JOIN HRMS.employees head_emp ON head_emp.id = h.hod_id
+                 WHERE h.dept_id = l_dept_id
+                   AND head_emp.com_id = p_company_id
+                   AND head_emp.status = 1
+                   AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
+                RETURN l_id;
+            EXCEPTION
+                WHEN NO_DATA_FOUND THEN
+                    NULL;
+                WHEN TOO_MANY_ROWS THEN
+                    RAISE_APPLICATION_ERROR(-20822, 'Multiple department heads for applicant company/department.');
+            END;
+
+            -- 2. Cross-company active HOD for this department (if unique)
+            BEGIN
+                SELECT h.hod_id
+                  INTO l_id
+                  FROM HRMS.hod h
+                  JOIN HRMS.employees head_emp ON head_emp.id = h.hod_id
+                 WHERE h.dept_id = l_dept_id
+                   AND head_emp.status = 1
+                   AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
+                RETURN l_id;
+            EXCEPTION
+                WHEN NO_DATA_FOUND THEN
+                    NULL;
+                WHEN TOO_MANY_ROWS THEN
+                    NULL;
+            END;
+        END IF;
+
+        -- 3. Fallback: applicant's RP holds active DEPT_HEAD role in V_LEAVE_ROLES
+        IF p_rp_id IS NOT NULL AND p_rp_id <> p_empid AND is_v_dept_head(p_rp_id, p_company_id) THEN
+            RETURN p_rp_id;
+        END IF;
+
+        RETURN NULL;
     EXCEPTION
         WHEN NO_DATA_FOUND THEN
             RETURN NULL;
-        WHEN TOO_MANY_ROWS THEN
-            RAISE_APPLICATION_ERROR(-20822, 'Multiple department heads for applicant company/department.');
     END;
 
-    -- Private helper: Check if applicant is an active HOD in this company (matches PKG_LEAVE_APPROVAL)
+    -- Private helper: Check if applicant is an active HOD (HRMS.HOD or V_LEAVE_ROLES DEPT_HEAD)
     FUNCTION is_department_head(p_empid NUMBER, p_company_id NUMBER) RETURN BOOLEAN IS
         l_count NUMBER;
     BEGIN
@@ -187,9 +259,14 @@ IS
           FROM HRMS.hod h
           JOIN HRMS.employees e ON e.id = h.hod_id
          WHERE h.hod_id = p_empid
-           AND e.com_id = p_company_id
-           AND UPPER(TRIM(h.status)) = 'ACTIVE';
-        RETURN l_count > 0;
+           AND e.status = 1
+           AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
+
+        IF l_count > 0 THEN
+            RETURN TRUE;
+        END IF;
+
+        RETURN is_v_dept_head(p_empid, p_company_id);
     END;
 
     PROCEDURE check_actor(p_actor_id NUMBER) IS
@@ -219,15 +296,24 @@ IS
         END IF;
     END;
 
-    -- Private helper: Build leave-identical approval route:
-    --   Step 10: RP (optional recommendation for ordinary employees)
-    --   Step 20/30/40: Eligible higher-tier final approvers (HOD / PLANT_HEAD / MANAGING_DIRECTOR)
-    --   Step 50: LEAVE_RECORD (required HRD recording after final approval)
+    -- Private helper: Build company-aware approval route:
+    --   - COM_ID = 3 (Plant / API):
+    --       * Ordinary employee / HOD -> optional RP -> PLANT_HEAD (or MD if RP is MD) -> HRD Record
+    --       * PLANT_HEAD -> MANAGING_DIRECTOR -> HRD Record
+    --   - COM_ID IN (1, 2) / Head Office & other companies:
+    --       * Ordinary employee -> optional RP -> HOD ONLY (never bypasses HOD to Plant Head)
+    --         - Exception: if RP is directly PLANT_HEAD or MD, routes to that approver
+    --         - Fallback: if no HOD exists for dept, routes to PLANT_HEAD (if set) else MD
+    --       * HOD applicant -> routes to PLANT_HEAD or MD based on RP (or company's configured Plant Head / MD)
+    --       * PLANT_HEAD applicant -> MANAGING_DIRECTOR
+    --   - Step 50: LEAVE_RECORD (required HRD recording after final approval)
     PROCEDURE build_route(
         p_empid      IN  NUMBER,
         p_company_id IN  NUMBER,
         p_route      OUT t_route
     ) IS
+        l_rp     NUMBER;
+        l_hod    NUMBER;
         l_plant  NUMBER;
         l_md     NUMBER;
         l_finals NUMBER := 0;
@@ -244,22 +330,59 @@ IS
         p_route(5).step_no   := 50;
         p_route(5).role_code := 'LEAVE_RECORD';
 
-        -- MD / Plant Head are optional for ordinary employees; HRD (LEAVE_RECORD) is required.
+        l_rp                   := reporting_person(p_empid);
         l_plant                := role_employee(p_company_id, 'PLANT_HEAD', FALSE);
         l_md                   := role_employee(p_company_id, 'MANAGING_DIRECTOR', FALSE);
+        l_hod                  := department_head(p_empid, p_company_id, l_rp);
         p_route(5).employee_id := role_employee(p_company_id, 'LEAVE_RECORD', TRUE);
 
         IF p_empid = l_md THEN
             RAISE_APPLICATION_ERROR(-20809, 'MD short leave/tour needs a separately configured higher approver; self-approval is not allowed.');
         ELSIF p_empid = l_plant THEN
             p_route(4).employee_id := l_md;
+        ELSIF p_company_id = 3 THEN
+            -- Plant / Factory company (COM_ID = 3): route to PLANT_HEAD (unless RP is directly MD)
+            IF l_rp IS NOT NULL AND l_rp = l_md THEN
+                p_route(4).employee_id := l_md;
+            ELSIF l_plant IS NOT NULL THEN
+                p_route(1).employee_id := l_rp;
+                p_route(3).employee_id := l_plant;
+            ELSIF l_hod IS NOT NULL AND l_hod <> p_empid THEN
+                p_route(1).employee_id := l_rp;
+                p_route(2).employee_id := l_hod;
+            ELSE
+                p_route(1).employee_id := l_rp;
+                p_route(4).employee_id := l_md;
+            END IF;
         ELSIF is_department_head(p_empid, p_company_id) THEN
-            p_route(3).employee_id := l_plant;
-            p_route(4).employee_id := l_md;
+            -- COM_ID 1, 2 (and others) HOD applicant: route to Plant Head or MD based on RP
+            IF l_rp IS NOT NULL AND l_rp = l_md THEN
+                p_route(4).employee_id := l_md;
+            ELSIF l_rp IS NOT NULL AND l_rp = l_plant THEN
+                p_route(3).employee_id := l_plant;
+            ELSE
+                p_route(1).employee_id := l_rp;
+                p_route(3).employee_id := l_plant;
+                p_route(4).employee_id := l_md;
+            END IF;
         ELSE
-            p_route(1).employee_id := reporting_person(p_empid);
-            p_route(2).employee_id := department_head(p_empid, p_company_id);
-            p_route(3).employee_id := l_plant;
+            -- COM_ID 1, 2 (Head Office & other non-plant companies) ordinary employee:
+            -- Go through HOD (do not bypass HOD to Plant Head), or to Plant Head / MD if RP points there or no HOD exists
+            IF l_rp IS NOT NULL AND l_rp = l_md THEN
+                p_route(4).employee_id := l_md;
+            ELSIF l_rp IS NOT NULL AND l_rp = l_plant THEN
+                p_route(3).employee_id := l_plant;
+            ELSIF l_hod IS NOT NULL AND l_hod <> p_empid THEN
+                p_route(1).employee_id := l_rp;
+                p_route(2).employee_id := l_hod;
+            ELSE
+                p_route(1).employee_id := l_rp;
+                IF l_plant IS NOT NULL THEN
+                    p_route(3).employee_id := l_plant;
+                ELSE
+                    p_route(4).employee_id := l_md;
+                END IF;
+            END IF;
         END IF;
 
         -- One candidate per person, at their highest eligible final role; never self-approve.
@@ -294,9 +417,6 @@ IS
         FOR i IN 1 .. 5 LOOP
             IF p_route(i).employee_id IS NOT NULL THEN
                 check_actor(p_route(i).employee_id);
-                IF i IN (1, 2) THEN
-                    check_local_approver(p_route(i).employee_id, p_company_id);
-                END IF;
             END IF;
         END LOOP;
     END build_route;
@@ -1018,6 +1138,164 @@ IS
     EXCEPTION WHEN NO_DATA_FOUND THEN
         RETURN;
     END apply_attendance_coverage;
+
+    -- ========================================================================
+    -- 8. SERVER-SIDE FORM VALIDATION FOR APEX PAGE 486
+    --    Kept in DB package so APEX Validation PL/SQL stays well under APEX's
+    --    2,000 / 4,000 character validation field limit.
+    -- ========================================================================
+    FUNCTION validate_request
+    (
+        p_id                IN VARCHAR2,
+        p_company_id        IN NUMBER,
+        p_empid             IN NUMBER,
+        p_req_category      IN VARCHAR2,
+        p_req_date          IN VARCHAR2,
+        p_in_time           IN VARCHAR2,
+        p_out_time          IN VARCHAR2,
+        p_reason            IN VARCHAR2,
+        p_estimated_expense IN VARCHAR2 DEFAULT NULL
+    ) RETURN VARCHAR2
+    IS
+        l_id           NUMBER;
+        l_used         NUMBER;
+        l_draft_cnt    NUMBER;
+        l_date         DATE;
+        l_out_time     DATE;
+        l_in_time      DATE;
+        l_expense      NUMBER;
+        l_month_name   VARCHAR2(50);
+        l_req_category VARCHAR2(20) := UPPER(NVL(TRIM(p_req_category), 'SHORT_LEAVE'));
+
+        FUNCTION parse_date(p_dt_str VARCHAR2) RETURN DATE IS
+            l_raw VARCHAR2(100) := TRIM(p_dt_str);
+        BEGIN
+            IF l_raw IS NULL THEN RETURN NULL; END IF;
+            BEGIN RETURN TRUNC(TO_DATE(l_raw, 'YYYY-MM-DD'));  EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TRUNC(TO_DATE(l_raw, 'DD-MON-YYYY')); EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TRUNC(TO_DATE(l_raw, 'DD-MON-RRRR')); EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TRUNC(TO_DATE(l_raw, 'DD/MM/YYYY'));  EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TRUNC(TO_DATE(l_raw, 'DD-MM-YYYY'));  EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TRUNC(TO_DATE(l_raw));                EXCEPTION WHEN OTHERS THEN NULL; END;
+            RETURN NULL;
+        END;
+
+        FUNCTION parse_time(p_dt DATE, p_time_str VARCHAR2) RETURN DATE IS
+            l_dt_str   VARCHAR2(20)  := TO_CHAR(TRUNC(p_dt), 'YYYY-MM-DD');
+            l_raw      VARCHAR2(100) := TRIM(p_time_str);
+            l_combined VARCHAR2(130);
+            l_parsed   DATE;
+        BEGIN
+            IF p_dt IS NULL OR l_raw IS NULL THEN RETURN NULL; END IF;
+
+            l_combined := l_dt_str || ' ' || l_raw;
+            BEGIN RETURN TO_DATE(l_combined, 'YYYY-MM-DD HH12:MI AM');    EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TO_DATE(l_combined, 'YYYY-MM-DD HH12:MI:SS AM'); EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TO_DATE(l_combined, 'YYYY-MM-DD HH24:MI');       EXCEPTION WHEN OTHERS THEN NULL; END;
+            BEGIN RETURN TO_DATE(l_combined, 'YYYY-MM-DD HH24:MI:SS');    EXCEPTION WHEN OTHERS THEN NULL; END;
+
+            -- Handle full date-time strings and re-anchor time-of-day onto TRUNC(p_dt)
+            BEGIN l_parsed := TO_DATE(l_raw, 'YYYY-MM-DD HH12:MI AM');    EXCEPTION WHEN OTHERS THEN NULL; END;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'YYYY-MM-DD HH12:MI:SS AM'); EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'YYYY-MM-DD HH24:MI');       EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'YYYY-MM-DD HH24:MI:SS');    EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'DD-MON-YYYY HH12:MI AM');   EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'DD-MON-YYYY HH12:MI:SS AM');EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'DD-MON-YYYY HH24:MI');      EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'DD-MON-RRRR HH12:MI AM');   EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+            IF l_parsed IS NULL THEN BEGIN l_parsed := TO_DATE(l_raw, 'DD-MON-RRRR HH24:MI');      EXCEPTION WHEN OTHERS THEN NULL; END; END IF;
+
+            IF l_parsed IS NOT NULL THEN
+                RETURN TRUNC(p_dt) + (l_parsed - TRUNC(l_parsed));
+            END IF;
+
+            RETURN NULL;
+        END;
+    BEGIN
+        -- 1. If editing an existing record, confirm it belongs to the user and is still Draft
+        IF TRIM(p_id) IS NOT NULL THEN
+            BEGIN
+                l_id := TO_NUMBER(TRIM(p_id));
+            EXCEPTION WHEN OTHERS THEN
+                RETURN 'অবৈধ আবেদন আইডি (Invalid Request ID)।';
+            END;
+
+            SELECT COUNT(*)
+              INTO l_draft_cnt
+              FROM HRMS.short_leave_tour_req r
+             WHERE r.id = l_id
+               AND r.empid = p_empid
+               AND (p_company_id IS NULL OR r.com_id = p_company_id)
+               AND r.status = 'D'
+               AND r.request_status = 'D';
+
+            IF l_draft_cnt = 0 THEN
+                RETURN 'শুধুমাত্র নিজের ড্রাফট (Draft) আবেদন এডিট করা যাবে। জমা দেওয়া বা অনুমোদিত আবেদন পরিবর্তন করা যাবে না।';
+            END IF;
+        END IF;
+
+        -- 2. Date validation
+        IF TRIM(p_req_date) IS NULL THEN
+            RETURN 'আবেদনের তারিখ প্রদান করুন।';
+        END IF;
+
+        l_date := parse_date(p_req_date);
+        IF l_date IS NULL THEN
+            RETURN 'তারিখের ফরম্যাট সঠিক নয় (সঠিক ফরম্যাট: YYYY-MM-DD)।';
+        END IF;
+
+        -- 3. Policy Check: 3-per-month quota strictly applies to SHORT_LEAVE only
+        IF l_req_category = 'SHORT_LEAVE' THEN
+            l_used := HRMS.fn_get_monthly_sl_count(
+                p_empid        => p_empid,
+                p_req_date     => l_date,
+                p_req_category => 'SHORT_LEAVE',
+                p_purpose_type => NULL,
+                p_exclude_id   => l_id
+            );
+
+            IF l_used >= 3 THEN
+                l_month_name := TO_CHAR(l_date, 'FMMonth YYYY');
+                RETURN 'মাসিক কোটা অতিক্রম করেছে! প্রতি মাসে সর্বোচ্চ ৩টি শর্ট লিভ অনুমোদিত। ' ||
+                       l_month_name || ' মাসে আপনি ইতোমধ্যে ' || l_used || 'টি শর্ট লিভ নিয়েছেন/আবেদন করেছেন।';
+            END IF;
+        END IF;
+
+        -- 4. Time format & sequence check (IN_TIME = Start Time, OUT_TIME = End Time)
+        IF TRIM(p_in_time) IS NULL OR TRIM(p_out_time) IS NULL THEN
+            RETURN 'শুরুর সময় (In Time / Start Time) এবং শেষ সময় (Out Time / End Time) উভয়ই প্রদান করুন।';
+        END IF;
+
+        l_in_time  := parse_time(l_date, p_in_time);
+        l_out_time := parse_time(l_date, p_out_time);
+
+        IF l_in_time IS NULL OR l_out_time IS NULL THEN
+            RETURN 'সময়ের ফরম্যাট সঠিক নয়। উদাহরণ: 08:00 AM এবং 10:30 AM (অথবা 24-hour ফরম্যাট 08:00, 10:30)।';
+        END IF;
+
+        IF l_out_time <= l_in_time THEN
+            RETURN 'শেষ সময় (Out Time / End Time) অবশ্যই শুরুর সময় (In Time / Start Time) থেকে বেশি হতে হবে।';
+        END IF;
+
+        -- 5. Reason required check
+        IF TRIM(p_reason) IS NULL THEN
+            RETURN 'কারণ / বিবরণ (Reason) অবশ্যই প্রদান করুন।';
+        END IF;
+
+        -- 6. Estimated expense numeric check (supports comma-formatted values like 1,500.00)
+        IF l_req_category = 'SHORT_TOUR' AND TRIM(p_estimated_expense) IS NOT NULL THEN
+            BEGIN
+                l_expense := TO_NUMBER(REPLACE(TRIM(p_estimated_expense), ',', ''));
+                IF l_expense < 0 THEN
+                    RETURN 'আনুমানিক খরচ ঋণাত্মক হতে পারবে না।';
+                END IF;
+            EXCEPTION WHEN OTHERS THEN
+                RETURN 'আনুমানিক খরচের মান সঠিক সংখ্যা নয়।';
+            END;
+        END IF;
+
+        RETURN NULL;
+    END validate_request;
 
 END pkg_short_leave_approval;
 /
