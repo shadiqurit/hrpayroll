@@ -21,6 +21,7 @@ DECLARE
     l_leave NUMBER;
     l_allocation_id NUMBER;
     l_cases NUMBER := 0;
+    l_final_actor NUMBER;
 
     PROCEDURE assert_true(p_ok BOOLEAN, p_message VARCHAR2) IS
     BEGIN
@@ -180,15 +181,15 @@ BEGIN
      WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y') AND rep_person_id IS NOT NULL;
     SELECT h.hod_id INTO l_hod FROM hod h JOIN employees e ON e.id = h.hod_id
      WHERE h.dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
-       AND e.com_id = l_company AND UPPER(TRIM(h.status)) = 'ACTIVE';
+       AND e.com_id = l_company AND e.status = 1
+       AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
     SELECT COUNT(*) INTO l_count FROM employees
      WHERE id IN (l_employee, l_rp, l_hod, l_plant, l_md, l_hrd) AND status = 1;
     assert_true(l_count = 6, 'Six distinct active applicant/RP/HOD/Plant Head/MD/HRD fixture people');
-    SELECT COUNT(*) INTO l_count FROM employees
-     WHERE id IN (l_employee, l_rp, l_hod, l_plant, l_md, l_hrd) AND com_id = l_company;
-    assert_true(l_count = 6, 'All six fixture employees belong to the test company');
-    SELECT COUNT(*) INTO l_count FROM hod WHERE hod_id = l_employee AND UPPER(TRIM(status)) = 'ACTIVE';
+    SELECT COUNT(*) INTO l_count FROM hod
+     WHERE hod_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
     assert_true(l_count = 0, 'Ordinary applicant is not a HOD');
+    l_final_actor := CASE WHEN l_company = 3 THEN l_plant ELSE l_hod END;
     SELECT MIN(lt_id) INTO l_type FROM leave_types
      WHERE active_flag = 'Y' AND lt_id > 0 AND (com_id = l_company OR com_id IS NULL);
     assert_true(l_type IS NOT NULL, 'Active leave type');
@@ -211,47 +212,90 @@ BEGIN
          WHERE empid = person.id AND leave_type_id = l_type AND allocation_year = 2099;
     END LOOP;
 
-    run_decision(l_employee, 'HOD', 'HOD,PLANT_HEAD', TRUE);
-    run_decision(l_employee, 'PLANT_HEAD', 'HOD,PLANT_HEAD', TRUE);
-    run_decision(l_employee, 'HOD', 'HOD,PLANT_HEAD', TRUE, TRUE);
-    run_decision(l_employee, 'PLANT_HEAD', 'HOD,PLANT_HEAD', TRUE, TRUE);
-    run_decision(l_hod, 'PLANT_HEAD', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE);
-    run_decision(l_hod, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE);
-    run_decision(l_hod, 'PLANT_HEAD', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE, TRUE);
-    run_decision(l_hod, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE, TRUE);
-    run_decision(l_plant, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE);
-    run_decision(l_plant, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE, TRUE);
+    IF l_company = 3 THEN
+        -- Plant / Factory company (COM_ID = 3): routes to PLANT_HEAD (HOD avoided)
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', TRUE);
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', TRUE, TRUE);
+        run_decision(l_plant, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE);
+        run_decision(l_plant, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE, TRUE);
 
-    SAVEPOINT changed_mapping;
-    UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
-    run_decision(l_employee, 'HOD', 'HOD,PLANT_HEAD', FALSE);
-    ROLLBACK TO changed_mapping;
-    SAVEPOINT changed_mapping;
-    UPDATE hod SET status = 'INACTIVE'
-     WHERE hod_id = l_hod AND dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
-       AND UPPER(TRIM(status)) = 'ACTIVE';
-    run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', TRUE);
-    UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
-    run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
-    ROLLBACK TO changed_mapping;
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        ROLLBACK TO changed_mapping;
 
-    SAVEPOINT changed_mapping;
-    UPDATE emp_rp SET rep_person_id = l_hod WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
-    run_decision(l_employee, 'HOD', 'HOD,PLANT_HEAD', FALSE);
-    run_decision(l_employee, 'PLANT_HEAD', 'HOD,PLANT_HEAD', FALSE);
-    ROLLBACK TO changed_mapping;
-    SAVEPOINT changed_mapping;
-    UPDATE emp_rp SET rep_person_id = l_plant WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
-    run_decision(l_employee, 'PLANT_HEAD', 'HOD,PLANT_HEAD', FALSE);
-    ROLLBACK TO changed_mapping;
-    SAVEPOINT changed_mapping;
-    UPDATE hod SET hod_id = l_plant
-     WHERE hod_id = l_hod AND dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
-       AND UPPER(TRIM(status)) = 'ACTIVE';
-    run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', TRUE);
-    UPDATE emp_rp SET rep_person_id = l_plant WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
-    run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
-    ROLLBACK TO changed_mapping;
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET rep_person_id = l_plant WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET rep_person_id = l_md WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_hod AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_hod, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        run_decision(l_hod, 'PLANT_HEAD', 'PLANT_HEAD', FALSE, TRUE);
+        ROLLBACK TO changed_mapping;
+    ELSE
+        -- COM_ID 1, 2 (Head Office & other companies): ordinary employee goes through HOD ONLY
+        run_decision(l_employee, 'HOD', 'HOD', TRUE);
+        run_decision(l_employee, 'HOD', 'HOD', TRUE, TRUE);
+        run_decision(l_plant, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE);
+        run_decision(l_plant, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE, TRUE);
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_hod AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_hod, 'PLANT_HEAD', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE);
+        run_decision(l_hod, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE);
+        run_decision(l_hod, 'PLANT_HEAD', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE, TRUE);
+        run_decision(l_hod, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR,PLANT_HEAD', FALSE, TRUE);
+        INSERT INTO emp_rp (emp_id, rep_person_id, status) VALUES (l_hod, l_plant, 'ACTIVE');
+        run_decision(l_hod, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        UPDATE emp_rp SET rep_person_id = l_md WHERE emp_id = l_hod AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_hod, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'HOD', 'HOD', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE hod SET status = 'INACTIVE'
+         WHERE dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
+           AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', TRUE);
+        UPDATE emp_rp SET status = 'INACTIVE' WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET rep_person_id = l_hod WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'HOD', 'HOD', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET rep_person_id = l_plant WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE emp_rp SET rep_person_id = l_md WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'MANAGING_DIRECTOR', 'MANAGING_DIRECTOR', FALSE);
+        ROLLBACK TO changed_mapping;
+
+        SAVEPOINT changed_mapping;
+        UPDATE hod SET hod_id = l_plant
+         WHERE hod_id = l_hod AND dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
+           AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'HOD', 'HOD', TRUE);
+        UPDATE emp_rp SET rep_person_id = l_plant WHERE emp_id = l_employee AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        run_decision(l_employee, 'PLANT_HEAD', 'PLANT_HEAD', FALSE);
+        ROLLBACK TO changed_mapping;
+    END IF;
 
     SAVEPOINT negative_case;
     l_leave := new_request(l_employee);
@@ -273,14 +317,16 @@ BEGIN
     assert_request(l_leave, 'F', 'F');
     ROLLBACK TO negative_case;
 
-    SAVEPOINT negative_case;
-    l_leave := new_request(l_employee);
-    pkg_leave_approval.submit_request(l_leave, l_company, l_employee);
-    UPDATE hod SET status = 'INACTIVE'
-     WHERE hod_id = l_hod AND dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
-       AND UPPER(TRIM(status)) = 'ACTIVE';
-    expect_action_error(l_leave, l_company, l_rp, 'APPROVE', -20820);
-    ROLLBACK TO negative_case;
+    IF l_company <> 3 THEN
+        SAVEPOINT negative_case;
+        l_leave := new_request(l_employee);
+        pkg_leave_approval.submit_request(l_leave, l_company, l_employee);
+        UPDATE hod SET status = 'INACTIVE'
+         WHERE dept_id = (SELECT dept_id FROM employees WHERE id = l_employee)
+           AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y');
+        expect_action_error(l_leave, l_company, l_rp, 'APPROVE', -20820);
+        ROLLBACK TO negative_case;
+    END IF;
 
     SAVEPOINT negative_case;
     l_leave := new_request(l_md);
@@ -298,10 +344,10 @@ BEGIN
     pkg_leave_approval.take_action(l_leave, l_company, l_rp, 'APPROVE', 'Recommend');
     UPDATE leave_allocation SET allocated_days = 0
      WHERE empid = l_employee AND leave_type_id = l_type AND allocation_year = 2099;
-    expect_action_error(l_leave, l_company, l_hod, 'APPROVE', -20836);
+    expect_action_error(l_leave, l_company, l_final_actor, 'APPROVE', -20836);
     assert_request(l_leave, 'F', 'F');
     SELECT COUNT(*) INTO l_count FROM leave_app_history
-     WHERE leave_id = l_leave AND approver_level = 'HOD' AND approval_status = 'PENDING';
+     WHERE leave_id = l_leave AND approver_id = l_final_actor AND approval_status = 'PENDING';
     assert_true(l_count = 1, 'Insufficient balance rolls back the final approval');
     SELECT COUNT(*) INTO l_count FROM leave_consumption WHERE leave_id = l_leave;
     assert_true(l_count = 0, 'Insufficient balance leaves no consumption');
@@ -313,7 +359,7 @@ BEGIN
     pkg_leave_approval.take_action(l_leave, l_company, l_rp, 'APPROVE', 'Recommend');
     DELETE FROM leave_allocation
      WHERE empid = l_employee AND leave_type_id = l_type AND allocation_year = 2099;
-    expect_action_error(l_leave, l_company, l_hod, 'APPROVE', -20834);
+    expect_action_error(l_leave, l_company, l_final_actor, 'APPROVE', -20834);
     assert_request(l_leave, 'F', 'F');
     ROLLBACK TO negative_case;
 
@@ -323,7 +369,7 @@ BEGIN
            l_end_date = DATE '2100-01-02', proposed_days = 3 WHERE leave_id = l_leave;
     pkg_leave_approval.submit_request(l_leave, l_company, l_employee);
     pkg_leave_approval.take_action(l_leave, l_company, l_rp, 'APPROVE', 'Recommend');
-    pkg_leave_approval.take_action(l_leave, l_company, l_hod, 'APPROVE', 'Final cross-year leave');
+    pkg_leave_approval.take_action(l_leave, l_company, l_final_actor, 'APPROVE', 'Final cross-year leave');
     SELECT COUNT(*) INTO l_count FROM leave_consumption
      WHERE leave_id = l_leave AND consumed_days = 3 AND consum_year = 2099
        AND start_date = DATE '2099-12-31' AND end_date = DATE '2100-01-02';
@@ -343,7 +389,7 @@ BEGIN
     INSERT INTO leave_consumption
         (empid, leave_type_id, consumed_days, start_date, end_date, consum_year, com_id)
     VALUES (l_employee, l_type, 1, DATE '2099-01-01', DATE '2099-01-01', 2099, l_company);
-    expect_action_error(l_leave, l_company, l_hod, 'APPROVE', -20838);
+    expect_action_error(l_leave, l_company, l_final_actor, 'APPROVE', -20838);
     assert_request(l_leave, 'F', 'F');
     SELECT COUNT(*) INTO l_count FROM leave_consumption WHERE leave_id = l_leave;
     assert_true(l_count = 0, 'Unlinked manual usage is not silently posted twice');

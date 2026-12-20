@@ -1,36 +1,44 @@
 # Leave application, one final approval, and HRD records
 
 The workflow is **optional RP recommendation → ONE eligible higher-tier
-approval → HRD recording**. Final candidates in the same group are alternatives,
-not a sequence. The first final approval resolves the request and cancels the
-other candidate's unused step. Rejection also resolves the request and cancels
-all other open steps. HRD records the result after a final approval.
+approval → HRD recording**, with company-aware routing matching
+`PKG_SHORT_LEAVE_APPROVAL`. Final candidates in the same group (when more than
+one applies) are alternatives, not a sequence. The first final approval resolves
+the request and cancels any unused alternative step. Rejection also resolves the
+request and cancels all other open steps. HRD records the result after a final
+approval.
 
-| Applicant/setup | Route |
-| --- | --- |
-| Employee with distinct RP and HOD | RP recommendation → HOD OR Plant Head → HRD record |
-| Employee without RP | HOD OR Plant Head → HRD record |
-| Employee without HOD | Optional RP recommendation → Plant Head → HRD record |
-| Employee without RP or HOD | Plant Head → HRD record |
-| HOD applying for own leave | Plant Head OR MD → HRD record |
-| Plant Head applying for own leave | MD → HRD record |
+### Company-Aware Routing Policy
 
-An ordinary employee's leave never requires MD approval. A distinct RP must
-recommend first; this does not make the request final. Both final candidates
-then see the request, and either one can decide. HOD/Plant Head applicants skip
-RP and subordinate roles. Active HOD identity is recognized in any department
-assignment in the company, not only the applicant's own employee department.
-Applicants never approve their own leave. MD's own leave still needs a separately
-configured higher authority; it is not automatically approved.
+| Company | Applicant / setup | Route |
+| --- | --- | --- |
+| `COM_ID = 3` (Factory / Plant / API) | Ordinary employee or HOD (default) | Optional RP recommendation → **Plant Head** → HRD record |
+| `COM_ID = 3` (Factory / Plant / API) | Employee/HOD whose RP is MD | **MD** → HRD record |
+| `COM_ID = 3` (Factory / Plant / API) | Plant Head applying for own leave | **MD** → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | Ordinary employee with HOD | Optional RP recommendation → **HOD** only (never bypasses HOD to Plant Head) → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | Ordinary employee whose RP is Plant Head | **Plant Head** → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | Ordinary employee whose RP is MD | **MD** → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | Ordinary employee with no HOD for dept | Optional RP recommendation → **Plant Head** (if configured, else **MD**) → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | HOD applying for own leave (RP is Plant Head or MD) | **Plant Head** or **MD** based on RP → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | HOD applying for own leave (no RP / other RP) | Optional RP → **Plant Head OR MD** (configured roles) → HRD record |
+| `COM_ID IN (1, 2)` (Head Office & others) | Plant Head applying for own leave | **MD** → HRD record |
 
-Shared-role examples (`A` and `B` are different employees):
+A distinct RP recommends first (this does not make the request final). If RP is
+also the final approver (e.g. RP is HOD, Plant Head, or MD), the separate RP
+step is collapsed so that person acts once at their final role. HOD identity is
+recognized from active `HOD` rows (`STATUS IN ('ACTIVE', '1', 'Y')` with active
+employee) or active `DEPT_HEAD` in `V_LEAVE_ROLES`. Applicants never approve
+their own leave. MD's own leave still needs a separately configured higher
+authority; it is not automatically approved.
+
+Shared-role examples for `COM_ID IN (1, 2)` (`A` and `B` are different employees):
 
 | Assignments | Approval sequence before HRD recording |
 | --- | --- |
-| RP=A, HOD=A, Plant Head=B | A as HOD OR B as Plant Head; one final approval |
-| RP=A, HOD=B, Plant Head=B | A recommends → B once as Plant Head |
-| RP=A, HOD=B, Plant Head=A | B as HOD OR A as Plant Head; one final approval |
-| RP=A, HOD=A, Plant Head=A | A once as Plant Head |
+| RP=A, HOD=A | A once as HOD |
+| RP=A, HOD=B | A recommends → B as HOD |
+| RP=Plant Head, HOD=B | Plant Head once as Plant Head |
+| RP=MD, HOD=B | MD once as MD |
 
 If RP is also an eligible final candidate, omit the separate recommendation
 and let that person act once at their final role. Final candidates held by the
@@ -49,28 +57,31 @@ start-year allocation. RP recommendation and HRD recording do not post.
 
 - RP: `EMP_RP.EMP_ID`, `REP_PERSON_ID`; active STATUS accepts `ACTIVE`, `1`,
   or `Y`. The table export defaults to `ACTIVE`, while old leave code used `1`.
-- HOD: existing `HOD.DEPT_ID` and `HOD.HOD_ID`, matched to the applicant's
-  `EMPLOYEES.DEPT_ID` and the head's `EMPLOYEES.COM_ID`, with
-  `UPPER(TRIM(HOD.STATUS)) = 'ACTIVE'`.
+- HOD: existing `HOD.DEPT_ID` and `HOD.HOD_ID`, preferring an active employee in
+  the applicant's company (`UPPER(TRIM(HOD.STATUS)) IN ('ACTIVE', '1', 'Y')` and
+  `EMPLOYEES.STATUS = 1`), then a unique cross-company active HOD for the
+  department, and falling back to the applicant's active RP if that person holds
+  active `DEPT_HEAD` in `V_LEAVE_ROLES`.
 - Plant Head, MD, HRD: existing `V_LEAVE_ROLES`, using active company roles
   `PLANT_HEAD`, `MANAGING_DIRECTOR`, `LEAVE_RECORD`.
 
 The supplied HOD table definition is saved in `Table/hod.sql` as a reference;
 the approval installer does not recreate or modify it. Inactive and null-status
-HOD rows are ignored. No active HOD means that stage is omitted for new
-requests. Multiple active assignments in the same department/company stop
-submission for review. An active assignment to an inactive employee is an
-error, rather than a reason to bypass that approval. If HOD becomes inactive
-after submission, its saved pending step requires administrator review and
-cannot be approved by the former assignee.
+HOD rows (or HOD rows pointing to inactive employees) are ignored. Multiple
+active same-company HOD assignments in the same department stop submission for
+review. If an active HOD becomes inactive after submission while the request is
+still pending (`F`/`F`), its saved pending step requires administrator review
+and cannot be approved by the former assignee. Already-approved requests
+(`A`/`A`) waiting for HRD `RECORD` remain recordable after a routing policy
+update.
 
 Every numeric person ID above is `EMPLOYEES.ID`, not the displayed employee
-code `EMPLOYEES.EMP_ID`. RP and HOD must be active in the applicant's company.
-Configured company roles must resolve to one active employee each; explicit assignments
-allow a shared MD/HRD employee to serve multiple companies. HRD and at least one
-eligible final candidate are required. An ordinary employee can submit without
-an MD assignment. Missing required candidates, duplicate assignments, inactive
-people, and invalid RP company mappings stop submission.
+code `EMPLOYEES.EMP_ID`. Every resolved approver must be an active employee
+(`EMPLOYEES.STATUS = 1`). Configured company roles must resolve to one active
+employee each; explicit assignments allow shared Plant Head/MD/HRD/HOD/RP
+employees across companies. HRD and at least one eligible final candidate are
+required. Missing required candidates, duplicate assignments, and inactive
+people stop submission.
 
 The route is saved when the default form's Create/Save (`CREATE`/`SAVE`),
 Apply (`APPLY`), or Forward (`FORWARD`) is pressed. Save submits an existing

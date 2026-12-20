@@ -1,5 +1,14 @@
--- Policy: optional RP recommendation, then ONE eligible higher-tier approval,
--- then HRD recording. Person identifiers are numeric EMPLOYEES.ID.
+-- Policy: company-aware approval routing (matches PKG_SHORT_LEAVE_APPROVAL):
+--   - COM_ID = 3 (Plant / API): optional RP -> PLANT_HEAD (or MD if RP is MD
+--     or applicant is PLANT_HEAD) -> HRD Record.
+--   - COM_ID IN (1, 2) / Head Office & other companies:
+--       * Ordinary employee -> optional RP -> HOD only (never bypasses HOD to
+--         Plant Head), unless RP is directly PLANT_HEAD/MD or no HOD exists.
+--       * HOD applicant -> PLANT_HEAD or MD based on RP (or company's configured
+--         Plant Head / MD).
+--       * PLANT_HEAD applicant -> MD.
+--   - All companies: HRD (LEAVE_RECORD) records after final approval.
+-- Person identifiers are numeric EMPLOYEES.ID.
 CREATE OR REPLACE PACKAGE HRMS.pkg_leave_approval AUTHID DEFINER AS
     PROCEDURE submit_request(
         p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER);
@@ -45,19 +54,69 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
             RAISE_APPLICATION_ERROR(-20821, 'Multiple active reporting-person assignments for applicant.');
     END;
 
-    FUNCTION department_head(p_empid NUMBER, p_company_id NUMBER) RETURN NUMBER IS
-        l_id NUMBER;
+    FUNCTION is_v_dept_head(p_empid NUMBER, p_company_id NUMBER) RETURN BOOLEAN IS
+        l_count NUMBER;
     BEGIN
-        SELECT h.hod_id INTO l_id FROM hod h
-          JOIN employees head_emp ON head_emp.id = h.hod_id
-         WHERE h.dept_id = (SELECT dept_id FROM employees WHERE id = p_empid)
-           AND head_emp.com_id = p_company_id
-           AND UPPER(TRIM(h.status)) = 'ACTIVE';
-        RETURN l_id;
+        IF p_empid IS NULL THEN
+            RETURN FALSE;
+        END IF;
+        SELECT COUNT(*) INTO l_count FROM v_leave_roles v
+         WHERE v.id = p_empid
+           AND (p_company_id IS NULL OR v.company_id = p_company_id)
+           AND UPPER(TRIM(v.role_code)) = 'DEPT_HEAD'
+           AND UPPER(TRIM(v.active_yn)) = 'Y';
+        RETURN l_count > 0;
+    END;
+
+    -- Resolve active Department Head (HOD):
+    --   1) HOD matching applicant's DEPT_ID in applicant's company (ACTIVE/1/Y)
+    --   2) HOD matching applicant's DEPT_ID across companies (only if unique)
+    --   3) Fallback: applicant's active RP if that person holds DEPT_HEAD in V_LEAVE_ROLES
+    FUNCTION department_head(p_empid NUMBER, p_company_id NUMBER,
+                             p_rp_id NUMBER DEFAULT NULL) RETURN NUMBER IS
+        l_id      NUMBER;
+        l_dept_id NUMBER;
+    BEGIN
+        SELECT dept_id INTO l_dept_id FROM employees WHERE id = p_empid;
+
+        IF l_dept_id IS NOT NULL THEN
+            -- 1. Same-company active HOD for this department
+            BEGIN
+                SELECT h.hod_id INTO l_id FROM hod h
+                  JOIN employees head_emp ON head_emp.id = h.hod_id
+                 WHERE h.dept_id = l_dept_id
+                   AND head_emp.com_id = p_company_id
+                   AND head_emp.status = 1
+                   AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
+                RETURN l_id;
+            EXCEPTION
+                WHEN NO_DATA_FOUND THEN NULL;
+                WHEN TOO_MANY_ROWS THEN
+                    RAISE_APPLICATION_ERROR(-20822, 'Multiple department heads for applicant company/department.');
+            END;
+
+            -- 2. Cross-company active HOD for this department (if unique)
+            BEGIN
+                SELECT h.hod_id INTO l_id FROM hod h
+                  JOIN employees head_emp ON head_emp.id = h.hod_id
+                 WHERE h.dept_id = l_dept_id
+                   AND head_emp.status = 1
+                   AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
+                RETURN l_id;
+            EXCEPTION
+                WHEN NO_DATA_FOUND THEN NULL;
+                WHEN TOO_MANY_ROWS THEN NULL;
+            END;
+        END IF;
+
+        -- 3. Fallback: applicant's RP holds active DEPT_HEAD role in V_LEAVE_ROLES
+        IF p_rp_id IS NOT NULL AND p_rp_id <> p_empid AND is_v_dept_head(p_rp_id, p_company_id) THEN
+            RETURN p_rp_id;
+        END IF;
+
+        RETURN NULL;
     EXCEPTION
         WHEN NO_DATA_FOUND THEN RETURN NULL;
-        WHEN TOO_MANY_ROWS THEN
-            RAISE_APPLICATION_ERROR(-20822, 'Multiple department heads for applicant company/department.');
     END;
 
     FUNCTION is_department_head(p_empid NUMBER, p_company_id NUMBER) RETURN BOOLEAN IS
@@ -66,9 +125,12 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         -- HOD identity is not restricted to the applicant's own DEPT_ID.
         SELECT COUNT(*) INTO l_count FROM hod h
           JOIN employees e ON e.id = h.hod_id
-         WHERE h.hod_id = p_empid AND e.com_id = p_company_id
-           AND UPPER(TRIM(h.status)) = 'ACTIVE';
-        RETURN l_count > 0;
+         WHERE h.hod_id = p_empid AND e.status = 1
+           AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y');
+        IF l_count > 0 THEN
+            RETURN TRUE;
+        END IF;
+        RETURN is_v_dept_head(p_empid, p_company_id);
     END;
 
     PROCEDURE check_actor(p_actor_id NUMBER) IS
@@ -80,19 +142,11 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         END IF;
     END;
 
-    PROCEDURE check_local_approver(p_empid NUMBER, p_company_id NUMBER) IS
-        l_count NUMBER;
-    BEGIN
-        SELECT COUNT(*) INTO l_count FROM employees
-         WHERE id = p_empid AND com_id = p_company_id AND status = 1;
-        IF l_count <> 1 THEN
-            RAISE_APPLICATION_ERROR(-20823, 'RP/HOD must be an active employee in the applicant company.');
-        END IF;
-    END;
-
     PROCEDURE build_route(p_empid NUMBER, p_company_id NUMBER, p_route OUT t_route) IS
-        l_plant NUMBER;
-        l_md NUMBER;
+        l_rp     NUMBER;
+        l_hod    NUMBER;
+        l_plant  NUMBER;
+        l_md     NUMBER;
         l_finals NUMBER := 0;
     BEGIN
         p_route.DELETE;
@@ -101,7 +155,7 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         p_route(3).role_code := 'PLANT_HEAD';
         p_route(4).role_code := 'MANAGING_DIRECTOR';
         p_route(5).role_code := 'LEAVE_RECORD';
-        -- MD is not a required approval assignment for ordinary employees.
+        l_rp := reporting_person(p_empid);
         l_plant := role_employee(p_company_id, 'PLANT_HEAD', FALSE);
         l_md := role_employee(p_company_id, 'MANAGING_DIRECTOR', FALSE);
         p_route(5).employee_id := role_employee(p_company_id, 'LEAVE_RECORD');
@@ -109,15 +163,57 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
             RAISE_APPLICATION_ERROR(-20809, 'MD leave needs a separately configured higher approver; self-approval is not allowed.');
         ELSIF p_empid = l_plant THEN
             p_route(4).employee_id := l_md;
+        ELSIF p_company_id = 3 THEN
+            -- Plant / Factory company (COM_ID = 3): route to PLANT_HEAD (unless RP is directly MD)
+            IF l_rp IS NOT NULL AND l_rp = l_md THEN
+                p_route(4).employee_id := l_md;
+            ELSIF l_plant IS NOT NULL THEN
+                p_route(1).employee_id := l_rp;
+                p_route(3).employee_id := l_plant;
+            ELSE
+                l_hod := department_head(p_empid, p_company_id, l_rp);
+                IF l_hod IS NOT NULL AND l_hod <> p_empid THEN
+                    p_route(1).employee_id := l_rp;
+                    p_route(2).employee_id := l_hod;
+                ELSE
+                    p_route(1).employee_id := l_rp;
+                    p_route(4).employee_id := l_md;
+                END IF;
+            END IF;
         ELSIF is_department_head(p_empid, p_company_id) THEN
-            p_route(3).employee_id := l_plant;
-            p_route(4).employee_id := l_md;
+            -- COM_ID 1, 2 (and others) HOD applicant: route to Plant Head or MD based on RP
+            IF l_rp IS NOT NULL AND l_rp = l_md THEN
+                p_route(4).employee_id := l_md;
+            ELSIF l_rp IS NOT NULL AND l_rp = l_plant THEN
+                p_route(3).employee_id := l_plant;
+            ELSE
+                p_route(1).employee_id := l_rp;
+                p_route(3).employee_id := l_plant;
+                p_route(4).employee_id := l_md;
+            END IF;
         ELSE
-            p_route(1).employee_id := reporting_person(p_empid);
-            p_route(2).employee_id := department_head(p_empid, p_company_id);
-            p_route(3).employee_id := l_plant;
+            -- COM_ID 1, 2 (Head Office & other non-plant companies) ordinary employee:
+            -- Go through HOD (do not bypass HOD to Plant Head), or to Plant Head / MD if RP points there or no HOD exists
+            IF l_rp IS NOT NULL AND l_rp = l_md THEN
+                p_route(4).employee_id := l_md;
+            ELSIF l_rp IS NOT NULL AND l_rp = l_plant THEN
+                p_route(3).employee_id := l_plant;
+            ELSE
+                l_hod := department_head(p_empid, p_company_id, l_rp);
+                IF l_hod IS NOT NULL AND l_hod <> p_empid THEN
+                    p_route(1).employee_id := l_rp;
+                    p_route(2).employee_id := l_hod;
+                ELSE
+                    p_route(1).employee_id := l_rp;
+                    IF l_plant IS NOT NULL THEN
+                        p_route(3).employee_id := l_plant;
+                    ELSE
+                        p_route(4).employee_id := l_md;
+                    END IF;
+                END IF;
+            END IF;
         END IF;
-        -- One candidate per person, at their highest eligible final role.
+        -- One candidate per person, at their highest eligible final role; never self-approve.
         FOR i IN 2 .. 4 LOOP
             IF p_route(i).employee_id = p_empid THEN
                 p_route(i).employee_id := NULL;
@@ -146,9 +242,6 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         FOR i IN 1 .. 5 LOOP
             IF p_route(i).employee_id IS NOT NULL THEN
                 check_actor(p_route(i).employee_id);
-                IF i IN (1, 2) THEN
-                    check_local_approver(p_route(i).employee_id, p_company_id);
-                END IF;
             END IF;
         END LOOP;
     END;
@@ -158,6 +251,7 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         l_route t_route;
         l_expected NUMBER := 0;
         l_count NUMBER;
+        l_hrd NUMBER;
         l_rp NUMBER;
         l_rp_pending NUMBER;
         l_rp_approved NUMBER;
@@ -175,26 +269,50 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         l_valid BOOLEAN := FALSE;
     BEGIN
         SELECT * INTO l_request FROM leave_request WHERE leave_id = p_leave_id;
-        build_route(l_request.empid, p_company_id, l_route);
-        -- Match the full saved candidate set to the current authorized route.
-        -- Old sequential histories and changed assignments are never rewritten.
-        FOR i IN 1 .. 5 LOOP
-            IF l_route(i).employee_id IS NOT NULL THEN
-                l_expected := l_expected + 1;
-                SELECT COUNT(*) INTO l_count FROM leave_app_history
-                 WHERE leave_id = p_leave_id AND com_id = p_company_id
-                   AND approver_level = l_route(i).role_code
-                   AND approver_id = l_route(i).employee_id
-                   AND approval_status IN
-                       ('WAITING', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'RECORDED');
-                IF l_count <> 1 THEN
-                    RAISE_APPLICATION_ERROR(-20820, 'Saved route is legacy, incomplete, duplicated, or assignment changed; administrator review required.');
-                END IF;
+        IF l_request.leave_status = 'A' AND l_request.request_status = 'A' THEN
+            -- Already-approved requests (e.g. awaiting HRD RECORD after a policy
+            -- update) verify the active HRD step and valid statuses without rejecting
+            -- historical cancelled alternatives from a previous route policy.
+            l_hrd := role_employee(p_company_id, 'LEAVE_RECORD');
+            check_actor(l_hrd);
+            SELECT COUNT(*) INTO l_count FROM leave_app_history
+             WHERE leave_id = p_leave_id AND com_id = p_company_id
+               AND approver_level = 'LEAVE_RECORD'
+               AND approver_id = l_hrd
+               AND approval_status IN ('PENDING', 'RECORDED');
+            IF l_count <> 1 THEN
+                RAISE_APPLICATION_ERROR(-20820, 'Saved HRD record step is missing, duplicated, or assignment changed; administrator review required.');
             END IF;
-        END LOOP;
-        SELECT COUNT(*) INTO l_count FROM leave_app_history WHERE leave_id = p_leave_id;
-        IF l_count <> l_expected THEN
-            RAISE_APPLICATION_ERROR(-20820, 'Saved route contains unexpected approval steps; administrator review required.');
+            SELECT COUNT(*) INTO l_count FROM leave_app_history
+             WHERE leave_id = p_leave_id
+               AND (com_id <> p_company_id
+                    OR approver_level NOT IN ('RP', 'HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR', 'LEAVE_RECORD')
+                    OR approval_status NOT IN ('WAITING', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'RECORDED'));
+            IF l_count <> 0 THEN
+                RAISE_APPLICATION_ERROR(-20820, 'Saved route contains invalid approval steps; administrator review required.');
+            END IF;
+        ELSE
+            build_route(l_request.empid, p_company_id, l_route);
+            -- Match the full saved candidate set to the current authorized route.
+            -- Old sequential histories and changed assignments are never rewritten.
+            FOR i IN 1 .. 5 LOOP
+                IF l_route(i).employee_id IS NOT NULL THEN
+                    l_expected := l_expected + 1;
+                    SELECT COUNT(*) INTO l_count FROM leave_app_history
+                     WHERE leave_id = p_leave_id AND com_id = p_company_id
+                       AND approver_level = l_route(i).role_code
+                       AND approver_id = l_route(i).employee_id
+                       AND approval_status IN
+                           ('WAITING', 'PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'RECORDED');
+                    IF l_count <> 1 THEN
+                        RAISE_APPLICATION_ERROR(-20820, 'Saved route is legacy, incomplete, duplicated, or assignment changed; administrator review required.');
+                    END IF;
+                END IF;
+            END LOOP;
+            SELECT COUNT(*) INTO l_count FROM leave_app_history WHERE leave_id = p_leave_id;
+            IF l_count <> l_expected THEN
+                RAISE_APPLICATION_ERROR(-20820, 'Saved route contains unexpected approval steps; administrator review required.');
+            END IF;
         END IF;
         SELECT COUNT(CASE WHEN approver_level = 'RP' THEN 1 END),
                COUNT(CASE WHEN approver_level = 'RP' AND approval_status = 'PENDING' THEN 1 END),

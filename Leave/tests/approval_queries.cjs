@@ -107,6 +107,8 @@ function decide(person, action) {
 
 let cases = 0;
 for (const [roles, rp] of [
+    [[['HOD', 102]], true],
+    [[['HOD', 102]], false],
     [[['HOD', 102], ['PLANT_HEAD', 103]], true],
     [[['HOD', 102], ['PLANT_HEAD', 103]], false],
     [[['PLANT_HEAD', 103], ['MANAGING_DIRECTOR', 104]], false],
@@ -189,5 +191,44 @@ assert.equal(report().leave_taken, 2);
 db.exec('INSERT INTO leave_consumption VALUES (1,10,1,2099,3);');
 assert.equal(report().leave_balance, 5, 'Page 419 reads live balance rather than stale request fields');
 assert.equal(report().leave_taken, 5);
+
+// Verify the new company-aware routing structure and HOD lookup SQL exist in PKG_LEAVE_APPROVAL.sql.
+assert.match(source, /ELSIF p_company_id = 3 THEN/, 'COM_ID = 3 plant routing branch exists');
+assert.match(source, /FUNCTION is_v_dept_head\b/, 'V_LEAVE_ROLES DEPT_HEAD helper exists');
+assert.match(source, /UPPER\(TRIM\(h\.status\)\) IN \('ACTIVE', '1', 'Y'\)/, 'HOD accepts ACTIVE/1/Y');
+assert.doesNotMatch(source, /check_local_approver/, 'Cross-company RP/HOD are not rejected by local-only check');
+
+// Verify extracted HOD lookup SQL against SQLite tables (same-company, cross-company, DEPT_HEAD fallback).
+db.exec(`
+    CREATE TABLE emp_rp (emp_id INTEGER, rep_person_id INTEGER, status TEXT);
+    CREATE TABLE hod (dept_id INTEGER, hod_id INTEGER, status TEXT);
+    CREATE TABLE v_leave_roles (id INTEGER, company_id INTEGER, role_code TEXT, active_yn TEXT);
+    ALTER TABLE employees ADD COLUMN dept_id INTEGER;
+    ALTER TABLE employees ADD COLUMN status INTEGER DEFAULT 1;
+    INSERT INTO employees (id,f_name,l_name,com_id,dept_id,status) VALUES
+        (201,'HO','Emp',1,10,1), (202,'HO','HOD',1,10,1), (203,'HO','RP',1,10,1),
+        (204,'Plant','Head',1,99,1), (205,'MD','User',1,99,1), (206,'HRD','User',1,99,1),
+        (301,'Factory','Emp',3,20,1), (302,'Factory','HOD',3,20,1), (303,'Factory','RP',3,20,1),
+        (304,'Factory','PlantHead',3,99,1),
+        (401,'Com2','Emp',2,30,1), (402,'Cross','HOD',1,30,1),
+        (501,'Role','Emp',2,40,1), (502,'Role','DeptHead',2,40,1);
+    INSERT INTO hod VALUES (10,202,'ACTIVE'), (20,302,'1'), (30,402,'Y');
+    INSERT INTO emp_rp VALUES (201,203,'ACTIVE'), (301,303,'1'), (501,502,'Y');
+    INSERT INTO v_leave_roles VALUES
+        (204,1,'PLANT_HEAD','Y'), (205,1,'MANAGING_DIRECTOR','Y'), (206,1,'LEAVE_RECORD','Y'),
+        (205,2,'MANAGING_DIRECTOR','Y'), (206,2,'LEAVE_RECORD','Y'), (502,2,'DEPT_HEAD','Y'),
+        (304,3,'PLANT_HEAD','Y'), (205,3,'MANAGING_DIRECTOR','Y'), (206,3,'LEAVE_RECORD','Y');
+`);
+const sameCoHodSQL = oracleQuery(source.match(/SELECT h\.hod_id INTO l_id FROM hod h[\s\S]*?AND head_emp\.com_id = p_company_id[\s\S]*?;/)[0])
+    .replace(/\s+INTO l_id\s+/, ' ').replace(/\bl_dept_id\b/g, ':dept_id').replace(/\bp_company_id\b/g, ':company_id');
+const crossCoHodSQL = oracleQuery(source.match(/-- 2\. Cross-company active HOD[\s\S]*?(SELECT h\.hod_id INTO l_id FROM hod h[\s\S]*?;)/)[1])
+    .replace(/\s+INTO l_id\s+/, ' ').replace(/\bl_dept_id\b/g, ':dept_id');
+const vDeptHeadSQL = oracleQuery(source.match(/SELECT COUNT\(\*\) INTO l_count FROM v_leave_roles v[\s\S]*?;/)[0])
+    .replace(/\s+INTO l_count\s+/, ' ').replace(/\bp_empid\b/g, ':empid').replace(/\bp_company_id\b/g, ':company_id');
+assert.equal(db.prepare(sameCoHodSQL).get({ dept_id: 10, company_id: 1 }).hod_id, 202, 'Same-company HOD found for COM_ID 1');
+assert.equal(db.prepare(sameCoHodSQL).get({ dept_id: 30, company_id: 2 }), undefined, 'No same-company HOD for COM_ID 2 dept 30');
+assert.equal(db.prepare(crossCoHodSQL).get({ dept_id: 30 }).hod_id, 402, 'Unique cross-company HOD found for COM_ID 2 dept 30');
+assert.equal(Object.values(db.prepare(vDeptHeadSQL).get({ empid: 502, company_id: 2 }))[0], 1, 'V_LEAVE_ROLES DEPT_HEAD fallback recognized');
+
 db.close();
-console.log(`PASS: ${cases} approval/rejection SQL paths, RP rejection, grouping validation, alternative cancellation, HRD recording, Page 419 single-column pending names/roles and Approved display, invalid assignments and user isolation. Oracle PL/SQL execution remains unverified.`);
+console.log(`PASS: ${cases} approval/rejection SQL paths, RP rejection, grouping validation, alternative cancellation, HRD recording, company-aware HOD lookups, Page 419 single-column pending names/roles and Approved display, invalid assignments and user isolation. Oracle PL/SQL execution remains unverified.`);

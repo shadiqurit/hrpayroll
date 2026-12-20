@@ -285,15 +285,20 @@ these processes must be wired in the actual page.
 
 ## Delete a leave request
 
-Run `DELETE_LEAVE_REQUEST.sql` in the HRMS schema to install the procedure.
-It deletes a single request by `LEAVE_ID` only when `LEAVE_REQUEST.LEAVE_STATUS`
-is pending (`P`) or draft (`D`) **and** `REQUEST_STATUS = 'D'`. Forwarded, final,
-rejected, and null statuses are rejected.
+Run `FIX_LEAVE_DELETE.sql` (or both `TRG_LEAVE_REQUEST_DELETE.sql` and
+`DELETE_LEAVE_REQUEST.sql`) in the HRMS schema to install the updated trigger
+and procedure. It deletes a single request by `LEAVE_ID` at any point **until
+final approval**: pending (`P`), draft (`D`), forwarded (`F`, including after
+RP recommendation while waiting for HOD/Plant Head/MD), or rejected (`R`) with
+`REQUEST_STATUS IN ('D', 'F')`. Once final approved (`LEAVE_STATUS = 'A'` or
+`REQUEST_STATUS = 'A'`, or with an `APPROVED` final-approver / `RECORDED` HRD
+history row), deletion is blocked.
 
-The procedure locks the request, deletes every related `LEAVE_APP_HISTORY` row,
-then deletes the `LEAVE_REQUEST` row. Approval history status does not determine
-eligibility; the request status does. If deletion fails, both deletes are rolled
-back. The caller controls the transaction; the procedure does not commit.
+The procedure locks the request, optionally checks applicant ownership when
+`p_actor_id` is passed, deletes every related `LEAVE_APP_HISTORY` row, then
+deletes the `LEAVE_REQUEST` row. If deletion fails (including if a linked
+`LEAVE_CONSUMPTION` row exists), both deletes are rolled back. The caller
+controls the transaction; the procedure does not commit.
 
 ## Oracle APEX delete button
 
@@ -303,26 +308,43 @@ PL/SQL process with **When Button Pressed = DELETE_LEAVE**:
 
 ```sql
 BEGIN
-    HRMS.delete_leave_request(p_leave_id => :PXX_LEAVE_ID);
+    HRMS.delete_leave_request(
+        p_leave_id => :PXX_LEAVE_ID,
+        p_actor_id => :USER_ID
+    );
 END;
 ```
 
-Replace `PXX_LEAVE_ID` with the actual page item holding the request ID. Keep
-the page's authorization rules on the button and process. Exclude this button
-from the normal form DML process so the procedure handles both tables. Branch
-to the leave list only on success and clear the form page cache.
+Replace `PXX_LEAVE_ID` with the actual page item holding the request ID.
+Passing `p_actor_id => :USER_ID` is optional (backwards-compatible with
+1-argument calls) and enforces that a user can only delete their own request.
+Keep the page's authorization rules on the button and process. Exclude this
+button from the normal form DML process so the procedure handles both tables.
+Branch to the leave list only on success and clear the form page cache.
 
 Optional button server-side condition (SQL query returning rows):
 
 ```sql
 SELECT 1
-  FROM HRMS.leave_request
- WHERE leave_id = :PXX_LEAVE_ID
-   AND UPPER(TRIM(leave_status)) IN ('P', 'D')
-   AND request_status = 'D'
+  FROM HRMS.leave_request lr
+ WHERE lr.leave_id = :PXX_LEAVE_ID
+   AND lr.empid = :USER_ID
+   AND UPPER(TRIM(lr.leave_status)) IN ('P', 'D', 'F', 'R')
+   AND UPPER(TRIM(lr.request_status)) IN ('D', 'F')
+   AND NOT EXISTS (
+       SELECT 1
+         FROM HRMS.leave_app_history h
+        WHERE h.leave_id = lr.leave_id
+          AND (
+                  (UPPER(TRIM(h.approver_level)) IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR')
+                   AND UPPER(TRIM(h.approval_status)) = 'APPROVED')
+               OR (UPPER(TRIM(h.approver_level)) = 'LEAVE_RECORD'
+                   AND UPPER(TRIM(h.approval_status)) = 'RECORDED')
+              )
+   )
 ```
 
-The procedure validates both stored statuses again on submit. Use the raw table
+The procedure and trigger validate these rules again on submit. Use the raw table
 codes for the condition, since `V_LEAVE_REPORT.LEAVE_STATUS` returns labels.
 
 For a manual call, use a specific leave ID and commit only after checking the
@@ -351,8 +373,8 @@ and list any other tables referencing the request.
 
 If `REQUEST_STATUS` is already installed, run `FIX_LEAVE_DELETE.sql` as a
 SQL*Plus or SQLcl script. Do not rerun the column upgrade. The fix installs a
-`BEFORE DELETE` trigger on `LEAVE_REQUEST`: it rejects non-draft requests and
-deletes related approval history before the parent row is deleted. This also
+`BEFORE DELETE` trigger on `LEAVE_REQUEST`: it rejects final-approved requests
+and deletes related approval history before the parent row is deleted. This also
 covers APEX Automatic Row Processing and direct SQL deletes. The existing
 delete procedure remains valid; its prior history delete makes the trigger's
 history delete a harmless no-op. All work remains in the caller's transaction,

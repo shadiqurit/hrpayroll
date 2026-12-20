@@ -42,18 +42,17 @@ SELECT r.emp_id, r.rep_person_id, a.com_id AS applicant_company,
   FROM emp_rp r JOIN employees a ON a.id = r.emp_id
   LEFT JOIN employees rp ON rp.id = r.rep_person_id
  WHERE UPPER(TRIM(r.status)) IN ('ACTIVE', '1', 'Y') AND r.rep_person_id IS NOT NULL
-   AND (rp.id IS NULL OR NVL(rp.status, 0) <> 1 OR rp.com_id IS NULL
-        OR a.com_id IS NULL OR rp.com_id <> a.com_id OR rp.id = a.id);
+   AND (rp.id IS NULL OR NVL(rp.status, 0) <> 1 OR a.com_id IS NULL OR rp.id = a.id);
 
 -- Historical/inactive HOD assignments do not participate in routing.
 SELECT h.dept_id, e.com_id, COUNT(*) AS assigned_count
   FROM hod h JOIN employees e ON e.id = h.hod_id
- WHERE UPPER(TRIM(h.status)) = 'ACTIVE'
+ WHERE e.status = 1 AND UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y')
  GROUP BY h.dept_id, e.com_id HAVING COUNT(*) > 1;
 
 SELECT h.dept_id, h.hod_id, e.com_id, e.status
   FROM hod h LEFT JOIN employees e ON e.id = h.hod_id
- WHERE UPPER(TRIM(h.status)) = 'ACTIVE'
+ WHERE UPPER(TRIM(h.status)) IN ('ACTIVE', '1', 'Y')
    AND (e.id IS NULL OR NVL(e.status, 0) <> 1);
 
 -- RP must be pending alone, or ALL alternative final candidates are pending.
@@ -80,16 +79,34 @@ HAVING COUNT(CASE WHEN h.approver_level = 'LEAVE_RECORD' THEN 1 END) <> 1
          AND COUNT(CASE WHEN h.approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') AND h.approval_status = 'PENDING' THEN 1 END)
            = COUNT(CASE WHEN h.approver_level IN ('HOD', 'PLANT_HEAD', 'MANAGING_DIRECTOR') THEN 1 END)));
 
--- Ordinary employees must not have an MD approval step under the new policy.
-SELECT lr.leave_id, lr.empid, h.approver_id AS legacy_md_id
-  FROM leave_request lr JOIN leave_app_history h ON h.leave_id = lr.leave_id
+-- Ordinary employees only route to MD when their active RP is MD or no lower
+-- final approver (HOD/Plant Head) exists. Flag unexpected pending MD steps.
+SELECT lr.leave_id, lr.empid, h.approver_id AS unexpected_md_id
+  FROM leave_request lr
+  JOIN leave_app_history h ON h.leave_id = lr.leave_id
+  JOIN employees emp ON emp.id = lr.empid
  WHERE lr.leave_status = 'F' AND h.approver_level = 'MANAGING_DIRECTOR'
-   AND NOT EXISTS (SELECT 1 FROM hod hd WHERE hd.hod_id = lr.empid
-                    AND UPPER(TRIM(hd.status)) = 'ACTIVE')
+   AND NOT EXISTS (SELECT 1 FROM hod hd JOIN employees he ON he.id = hd.hod_id
+                    WHERE hd.hod_id = lr.empid AND he.status = 1
+                      AND UPPER(TRIM(hd.status)) IN ('ACTIVE', '1', 'Y'))
    AND NOT EXISTS (SELECT 1 FROM v_leave_roles r
-                    JOIN employees e ON e.com_id = r.company_id AND e.id = lr.empid
-                   WHERE r.id = lr.empid AND UPPER(TRIM(r.role_code)) = 'PLANT_HEAD'
-                     AND UPPER(TRIM(r.active_yn)) = 'Y');
+                    WHERE r.id = lr.empid AND r.company_id = emp.com_id
+                      AND UPPER(TRIM(r.role_code)) IN ('DEPT_HEAD', 'PLANT_HEAD')
+                      AND UPPER(TRIM(r.active_yn)) = 'Y')
+   AND NOT EXISTS (SELECT 1 FROM emp_rp rp
+                    WHERE rp.emp_id = lr.empid
+                      AND UPPER(TRIM(rp.status)) IN ('ACTIVE', '1', 'Y')
+                      AND rp.rep_person_id = h.approver_id)
+   AND (
+       EXISTS (SELECT 1 FROM v_leave_roles r
+                WHERE r.company_id = emp.com_id
+                  AND UPPER(TRIM(r.role_code)) = 'PLANT_HEAD'
+                  AND UPPER(TRIM(r.active_yn)) = 'Y')
+       OR (emp.com_id <> 3 AND EXISTS (
+               SELECT 1 FROM hod hd JOIN employees he ON he.id = hd.hod_id
+                WHERE hd.dept_id = emp.dept_id AND he.status = 1
+                  AND UPPER(TRIM(hd.status)) IN ('ACTIVE', '1', 'Y')))
+   );
 
 SELECT leave_id, approver_level, COUNT(*) AS duplicate_steps FROM leave_app_history
  GROUP BY leave_id, approver_level HAVING COUNT(*) > 1;
