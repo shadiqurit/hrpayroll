@@ -93,7 +93,7 @@ BEGIN
     -- ------------------------------------------------------------------------
     sys.htp.p('<div id="divToPrint">
 <style>
-  #divToPrint .page {
+  .leave-avail-report {
     width: 780px;
     margin: 0 auto;
     padding: 20px 28px 28px;
@@ -102,106 +102,108 @@ BEGIN
     font-family: Arial, Helvetica, sans-serif;
     box-sizing: border-box;
   }
-  #divToPrint .top-header {
+  .leave-avail-report .top-header {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
     margin-bottom: 24px;
   }
-  #divToPrint .report-title {
+  .leave-avail-report .report-title {
     font-size: 16px;
     font-weight: 400;
     color: #000000;
     margin: 0;
     line-height: 1.3;
   }
-  #divToPrint .period-note {
+  .leave-avail-report .period-note {
     font-size: 12px;
     color: #444444;
     margin-top: 4px;
   }
-  #divToPrint .printed-on {
+  .leave-avail-report .printed-on {
     margin-top: 14px;
     font-size: 13px;
     white-space: nowrap;
   }
-  #divToPrint .printed-on strong {
+  .leave-avail-report .printed-on strong {
     font-weight: 700;
     margin-right: 10px;
   }
-  #divToPrint .printed-on .ts {
+  .leave-avail-report .printed-on .ts {
     font-family: "Courier New", Courier, monospace;
     font-size: 13.5px;
     letter-spacing: 0.2px;
   }
-  #divToPrint .printed-on .ts-time {
+  .leave-avail-report .printed-on .ts-time {
     margin-left: 18px;
   }
-  #divToPrint .emp-info {
+  .leave-avail-report .emp-info {
     border-collapse: collapse;
     margin-bottom: 34px;
     font-size: 14px;
     line-height: 1.42;
   }
-  #divToPrint .emp-info td {
-    border: 0;
+  .leave-avail-report .emp-info td {
+    border: 0 !important;
     padding: 1.5px 0;
     vertical-align: top;
     text-align: left;
   }
-  #divToPrint .emp-info td.lbl {
+  .leave-avail-report .emp-info td.lbl {
     width: 150px;
     padding-right: 12px;
     white-space: nowrap;
     color: #000000;
   }
-  #divToPrint .emp-info td.val {
+  .leave-avail-report .emp-info td.val {
     max-width: 340px;
     color: #000000;
   }
-  #divToPrint table.summary-table {
-    border-collapse: collapse;
+  .leave-avail-report table.summary-table {
+    border-collapse: collapse !important;
+    border-spacing: 0 !important;
     width: 500px;
     font-size: 13.5px;
     table-layout: fixed;
   }
-  #divToPrint table.summary-table th,
-  #divToPrint table.summary-table td {
-    border: 1px solid #000000;
+  .leave-avail-report table.summary-table th,
+  .leave-avail-report table.summary-table td {
+    border: 1px solid #000000 !important;
     padding: 3px 8px;
     text-align: center;
     vertical-align: middle;
     line-height: 1.35;
+    box-sizing: border-box;
   }
-  #divToPrint table.summary-table thead th {
+  .leave-avail-report table.summary-table thead th {
     font-weight: 700;
     background: #ffffff;
     padding: 4px 8px;
   }
-  #divToPrint table.summary-table td.year-cell {
+  .leave-avail-report table.summary-table td.year-cell {
     text-align: right;
     vertical-align: top;
     padding: 3px 4px;
     font-weight: 400;
   }
-  #divToPrint table.summary-table tr.total-row td {
+  .leave-avail-report table.summary-table tr.total-row td {
     font-weight: 700;
     background: #ffffff;
     padding: 4px 8px;
   }
-  #divToPrint table.summary-table tr.total-row td.total-label {
-    border: 0;
+  .leave-avail-report table.summary-table tr.total-row td.total-label {
+    border: 0 !important;
     text-align: right;
     padding-right: 14px;
     font-weight: 700;
     background: transparent;
   }
-  #divToPrint .empty-cell {
+  .leave-avail-report .empty-cell {
     color: #555555;
     font-style: italic;
     padding: 10px 8px;
   }
-  #divToPrint .empty-state {
+  .leave-avail-report .empty-state {
     text-align: center;
     padding: 24px 16px;
     color: #555555;
@@ -212,23 +214,36 @@ BEGIN
   @media print {
     html, body { background: #ffffff; }
     body { padding: 0; margin: 0; }
-    #divToPrint .page {
+    .leave-avail-report {
       width: auto;
       margin: 0;
       padding: 8mm 10mm;
       border: 0;
       box-shadow: none;
     }
-    #divToPrint thead {
+    .leave-avail-report thead {
       display: table-header-group;
     }
-    #divToPrint tr {
+    .leave-avail-report tr {
       page-break-inside: avoid;
       break-inside: avoid;
     }
+    .leave-avail-report table.summary-table {
+      border-collapse: collapse !important;
+      border-spacing: 0 !important;
+    }
+    .leave-avail-report table.summary-table th,
+    .leave-avail-report table.summary-table td {
+      border: 1px solid #000000 !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .leave-avail-report table.summary-table tr.total-row td.total-label {
+      border: 0 !important;
+    }
   }
 </style>
-<div class="page">
+<div class="leave-avail-report page">
   <div class="top-header">
     <div>
       <div class="report-title">Employee Wise Leave Information</div>' ||
