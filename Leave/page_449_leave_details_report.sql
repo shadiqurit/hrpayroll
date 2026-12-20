@@ -10,25 +10,23 @@
 --   2. Leave Summary            :
 --        - Earned Leave (EL)    : Cumulative carry-forward via V_EL_YEAR_BALANCE
 --                                 (earned + opening_adjustment) minus all active
---                                 HR_EL_LEGACY_EVENT (LEAVE, ENCASHMENT) and
---                                 LEAVE_CONSUMPTION (EL, EC) up to current year.
+--                                 HR_EL_LEGACY_EVENT (LEAVE, ENCASHMENT),
+--                                 LEAVE_CONSUMPTION (EL, EC), and LEAVE_FOR_LATE
+--                                 (EL) up to current year.
 --        - Casual Leave (CL)    : Current-year V_LEAVE_YEAR_BALANCE plus
---                                 current-year Late Attendance CL deductions
---                                 (FLOOR(late_days / 3) per calendar month).
+--                                 current-year LEAVE_FOR_LATE (CL) deductions.
 --        - Sick Leave (SL)      : Current-year V_LEAVE_YEAR_BALANCE.
---        - Other Leave Types    : Any other type (RL, ML, etc., excluding EC)
+--        - Other Leave Types    : Any other type (RL, ML, etc., excluding EC/LWP)
 --                                 with current-year allocation or consumption.
+--        - LWP (Late)           : Shown automatically when current-year
+--                                 LEAVE_FOR_LATE has LWP salary deductions.
 --   3. EL Settlement            : Active HR_EL_LEGACY_EVENT (ENCASHMENT)
 --                                 UNION ALL LEAVE_CONSUMPTION (EC).
 --   4. Leave Details            : All-year LEAVE_CONSUMPTION (excluding EC)
 --                                 UNION ALL active HR_EL_LEGACY_EVENT (LEAVE).
---   5. Leave for Late Attendance: All-time ATTENDANCE_DETAILS present working
---                                 days with late_in > 0 (every 3 lates in a
---                                 calendar month = 1 day Casual Leave).
---
--- Note: If you later start posting late-attendance deductions directly into
---       LEAVE_CONSUMPTION, remove "+ l_cur_year_late_cl" from CL Taken below
---       so late days are not deducted twice.
+--   5. Leave for Late Attendance: Stored records from LEAVE_FOR_LATE
+--                                 (STATUS <> 'CANCELLED', DEDUCT_DAYS > 0),
+--                                 generated monthly via PKG_LEAVE_FOR_LATE.
 -- ============================================================================
 DECLARE
     l_emp_id            NUMBER;
@@ -47,18 +45,22 @@ DECLARE
 
     -- Leave Summary totals
     l_el_acquired       NUMBER := 0;
+    l_el_taken_base     NUMBER := 0;
+    l_late_el_days      NUMBER := 0;
     l_el_taken          NUMBER := 0;
     l_el_available      NUMBER := 0;
 
     l_cl_acquired       NUMBER := 0;
     l_cl_consumed       NUMBER := 0;
-    l_cur_year_late_cl  NUMBER := 0;
+    l_late_cl_days      NUMBER := 0;
     l_cl_taken          NUMBER := 0;
     l_cl_available      NUMBER := 0;
 
     l_sl_acquired       NUMBER := 0;
     l_sl_taken          NUMBER := 0;
     l_sl_available      NUMBER := 0;
+
+    l_late_lwp_days     NUMBER := 0;
 
     -- Row counters / totals for empty-state handling
     l_settle_count      PLS_INTEGER := 0;
@@ -316,31 +318,18 @@ BEGIN
   </div>');
 
     -- ------------------------------------------------------------------------
-    -- 2. Compute Current-Year Late Attendance CL Deductions (3 lates/month = 1 CL)
+    -- 2. Read Stored Late Attendance Deductions from LEAVE_FOR_LATE
+    --    (CL & LWP for current year; EL cumulative up to current year)
     -- ------------------------------------------------------------------------
-    SELECT NVL(SUM(m.late_leave_days), 0)
-      INTO l_cur_year_late_cl
-      FROM (
-          SELECT TRUNC(ad.attendance_date, 'MM') AS month_start,
-                 FLOOR(COUNT(DISTINCT TRUNC(ad.attendance_date)) / 3) AS late_leave_days
-            FROM attendance_details ad
-           WHERE ad.emp_id = l_emp_id
-             AND ad.attendance_date >= TRUNC(l_as_on_date, 'YYYY')
-             AND ad.attendance_date < l_as_on_date + 1
-             AND UPPER(TRIM(ad.status)) = 'P'
-             AND NVL(ad.weekend, 0) = 0
-             AND NVL(ad.holiday, 0) = 0
-             AND NVL(TRIM(ad.remarks), '#') NOT IN ('Weekly Holiday', 'Govt. Holiday', 'Shifting Holiday')
-             AND CASE
-                     WHEN REGEXP_LIKE(TRIM(ad.late_in), '^[0-9]+(\.[0-9]+)?$')
-                     THEN TO_NUMBER(TRIM(ad.late_in))
-                     WHEN REGEXP_LIKE(TRIM(ad.late_in), '^[0-9]+:[0-9]{1,2}$')
-                     THEN TO_NUMBER(REGEXP_SUBSTR(TRIM(ad.late_in), '^[0-9]+')) * 60
-                        + TO_NUMBER(REGEXP_SUBSTR(TRIM(ad.late_in), '[0-9]+$'))
-                     ELSE 0
-                 END > 0
-           GROUP BY TRUNC(ad.attendance_date, 'MM')
-      ) m;
+    SELECT NVL(SUM(CASE WHEN lfl.leave_type = 'EL'  AND lfl.deduct_year <= l_report_year THEN lfl.deduct_days ELSE 0 END), 0),
+           NVL(SUM(CASE WHEN lfl.leave_type = 'CL'  AND lfl.deduct_year =  l_report_year THEN lfl.deduct_days ELSE 0 END), 0),
+           NVL(SUM(CASE WHEN lfl.leave_type = 'LWP' AND lfl.deduct_year =  l_report_year THEN lfl.deduct_days ELSE 0 END), 0)
+      INTO l_late_el_days,
+           l_late_cl_days,
+           l_late_lwp_days
+      FROM leave_for_late lfl
+     WHERE lfl.empid = l_emp_id
+       AND lfl.status <> 'CANCELLED';
 
     -- ------------------------------------------------------------------------
     -- 3. Compute Leave Summary Figures
@@ -353,7 +342,7 @@ BEGIN
        AND y.leave_year <= l_report_year;
 
     SELECT NVL(SUM(t.taken_days), 0)
-      INTO l_el_taken
+      INTO l_el_taken_base
       FROM (
           SELECT l.source_days AS taken_days
             FROM hr_el_legacy_event l
@@ -371,6 +360,7 @@ BEGIN
              AND NVL(lc.consum_year, EXTRACT(YEAR FROM NVL(lc.start_date, lc.consumption_date))) <= l_report_year
       ) t;
 
+    l_el_taken     := l_el_taken_base + l_late_el_days;
     l_el_available := l_el_acquired - l_el_taken;
 
     -- 3b. Casual Leave (CL) & Sick Leave (SL) - current calendar year
@@ -389,7 +379,7 @@ BEGIN
        AND b.leave_year = l_report_year
        AND UPPER(TRIM(lt.short_code)) IN ('CL', 'SL');
 
-    l_cl_taken     := l_cl_consumed + l_cur_year_late_cl;
+    l_cl_taken     := l_cl_consumed + l_late_cl_days;
     l_cl_available := l_cl_acquired - l_cl_taken;
     l_sl_available := l_sl_acquired - l_sl_taken;
 
@@ -455,6 +445,17 @@ BEGIN
             <td' || CASE WHEN o.available_days < 0 THEN ' class="neg"' END || '>' || fmt_days(o.available_days) || '</td>
           </tr>');
     END LOOP;
+
+    -- Show LWP (Late Attendance) in Leave Summary when present in current year
+    IF l_late_lwp_days > 0 THEN
+        sys.htp.p('
+          <tr>
+            <td class="text-left">LWP (Late)</td>
+            <td>-</td>
+            <td>' || fmt_days(l_late_lwp_days) || '</td>
+            <td>Salary Ded.</td>
+          </tr>');
+    END IF;
 
     sys.htp.p('
         </tbody>
@@ -610,30 +611,38 @@ BEGIN
         </thead>
         <tbody>');
 
-    -- Monthly Late Attendance Leave: every 3 late days in a calendar month = 1 Casual Leave
+    -- Stored Monthly Late Attendance Leave records from LEAVE_FOR_LATE (CL / EL / LWP)
     FOR lt_rec IN (
-        SELECT TRUNC(ad.attendance_date, 'MM') AS month_start,
-               TO_CHAR(TRUNC(ad.attendance_date, 'MM'), 'Mon, YYYY', 'NLS_DATE_LANGUAGE=ENGLISH') AS month_label,
-               FLOOR(COUNT(DISTINCT TRUNC(ad.attendance_date)) / 3) AS leave_days,
-               'Casual' AS leave_type_label
-          FROM attendance_details ad
-         WHERE ad.emp_id = l_emp_id
-           AND ad.attendance_date < l_as_on_date + 1
-           AND UPPER(TRIM(ad.status)) = 'P'
-           AND NVL(ad.weekend, 0) = 0
-           AND NVL(ad.holiday, 0) = 0
-           AND NVL(TRIM(ad.remarks), '#') NOT IN ('Weekly Holiday', 'Govt. Holiday', 'Shifting Holiday')
-           AND CASE
-                   WHEN REGEXP_LIKE(TRIM(ad.late_in), '^[0-9]+(\.[0-9]+)?$')
-                   THEN TO_NUMBER(TRIM(ad.late_in))
-                   WHEN REGEXP_LIKE(TRIM(ad.late_in), '^[0-9]+:[0-9]{1,2}$')
-                   THEN TO_NUMBER(REGEXP_SUBSTR(TRIM(ad.late_in), '^[0-9]+')) * 60
-                      + TO_NUMBER(REGEXP_SUBSTR(TRIM(ad.late_in), '[0-9]+$'))
-                   ELSE 0
-               END > 0
-         GROUP BY TRUNC(ad.attendance_date, 'MM')
-        HAVING FLOOR(COUNT(DISTINCT TRUNC(ad.attendance_date)) / 3) > 0
-         ORDER BY TRUNC(ad.attendance_date, 'MM') DESC
+        SELECT lfl.deduct_month,
+               TO_CHAR(
+                   TO_DATE(TO_CHAR(lfl.deduct_month) || '01', 'YYYYMMDD'),
+                   'Mon, YYYY',
+                   'NLS_DATE_LANGUAGE=ENGLISH'
+               ) AS month_label,
+               lfl.deduct_days AS leave_days,
+               CASE lfl.leave_type
+                   WHEN 'CL'  THEN 'Casual'
+                   WHEN 'EL'  THEN 'Earned'
+                   WHEN 'LWP' THEN
+                       CASE
+                           WHEN lfl.salary_month IS NOT NULL AND lfl.salary_month <> lfl.deduct_month
+                           THEN 'LWP (Sal: '
+                                || TO_CHAR(
+                                       TO_DATE(TO_CHAR(lfl.salary_month) || '01', 'YYYYMMDD'),
+                                       'Mon, YYYY',
+                                       'NLS_DATE_LANGUAGE=ENGLISH'
+                                   )
+                                || ')'
+                           ELSE 'LWP'
+                       END
+                   ELSE lfl.leave_type
+               END AS leave_type_label
+          FROM leave_for_late lfl
+         WHERE lfl.empid = l_emp_id
+           AND lfl.status <> 'CANCELLED'
+           AND lfl.deduct_days > 0
+         ORDER BY lfl.deduct_month DESC,
+                  CASE lfl.leave_type WHEN 'CL' THEN 1 WHEN 'EL' THEN 2 ELSE 3 END
     ) LOOP
         l_late_count := l_late_count + 1;
         sys.htp.p('
