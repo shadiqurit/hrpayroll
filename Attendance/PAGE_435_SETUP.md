@@ -124,8 +124,10 @@ l_logo_url := CASE l_com_id
 END;
 ```
 
-## 5. Notes on `TOUR_REQ` & Day Classification
+## 5. Notes on Calendar Completeness, `TOUR_REQ`, and Day Classification
 
-- Full-day Tour reads from `TOUR_REQ` where `UPPER(TRIM(tour_status)) IN ('A', 'APPROVED')` and `NVL(com_id, l_com_id) = l_com_id`. If you later upgrade `TOUR_REQ` with a multi-step approval workflow (like `LEAVE_REQUEST` / `SHORT_LEAVE_TOUR_REQ`), keeping `TOUR_STATUS = 'A'` for final-approved tours ensures Page 435 continues working without changes.
-- Every attendance day in `ATTENDANCE_DETAILS` is classified into exactly one mutually exclusive bucket in priority order: **Present (`P`) → Holiday (`W`/`G`/`H`) → Tour → Leave → Absent**, guaranteeing `Present + Absent Days + Leave Days + Tour + Holiday = Total Days`.
-- `Total SLeave` and `Total STour` count approved (`STATUS = 'A'`) rows in `SHORT_LEAVE_TOUR_REQ` for `SHORT_LEAVE` and `SHORT_TOUR` respectively within the selected month.
+- **Full Calendar Coverage:** Every active employee in `:G_COM_ID` is evaluated across the full calendar range from month start to `LEAST(month_end, TRUNC(SYSDATE))` (bounded by `JOIN_DATE` / `SEP_DATE`). Even if some or all rows are missing from `ATTENDANCE_DETAILS` (e.g., an employee with 0 attendance rows in November, or someone missing 4 rows in December), they still get the full `Total Days` (30 in Nov, 20 as of Dec 20), with missing dates automatically classified using `T_HOLIDAY` (Govt. Holidays), `OFFICE_SCHEDULE` (Weekly Holidays), `TOUR_REQ`, `LEAVE_REQUEST`/`LEAVE_CONSUMPTION`, or `Absent`.
+- **Company Isolation via `EMPLOYEES.COM_ID`:** Company scoping flows from `EMPLOYEES.COM_ID = :G_COM_ID`, so attendance/leave/tour/short-leave records are matched cleanly by `EMP_ID` without relying on `COM_ID` on child tables (such as `LEAVE_REQUEST`, which has no `COM_ID`).
+- Full-day Tour reads from `TOUR_REQ` where `UPPER(TRIM(tour_status)) IN ('A', 'APPROVED')`. If you later upgrade `TOUR_REQ` with a multi-step approval workflow (like `LEAVE_REQUEST` / `SHORT_LEAVE_TOUR_REQ`), keeping `TOUR_STATUS = 'A'` for final-approved tours ensures Page 435 continues working without changes.
+- Every day is classified into exactly one mutually exclusive bucket in priority order: **Present (`P`) → Holiday (`W`/`G`/`H` / `T_HOLIDAY` / `OFFICE_SCHEDULE`) → Tour → Leave → Absent**, guaranteeing `Present + Absent Days + Leave Days + Tour + Holiday = Total Days`.
+- `Total SLeave` and `Total STour` count approved (`STATUS = 'A'`) rows in `SHORT_LEAVE_TOUR_REQ` for `SHORT_LEAVE` and `SHORT_TOUR` respectively within the report period.
