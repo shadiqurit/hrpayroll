@@ -131,6 +131,29 @@ DECLARE
     END grant_group_by_code;
 BEGIN
     --------------------------------------------------------------------------
+    -- 0. Seed REPORT_MODULE Lookup Table
+    --------------------------------------------------------------------------
+    FOR m IN (
+        SELECT 'Attendance' AS mname, 'ATTENDANCE' AS mcode, 'Daily, monthly, manual attendance, short leave and short tour reports' AS mdesc FROM DUAL UNION ALL
+        SELECT 'Leave',               'LEAVE',               'Leave availed, yearly summary, balance, and leave details reports'        FROM DUAL UNION ALL
+        SELECT 'Payroll',             'PAYROLL',             'Salary sheets, payslips, allowances, deductions, and bank advice reports' FROM DUAL UNION ALL
+        SELECT 'HR',                  'HR',                  'Employee profile, increment, promotion, confirmation, and contract reports' FROM DUAL UNION ALL
+        SELECT 'Letter',              'LETTER',              'Appointment, confirmation, increment, promotion, and contract letters'    FROM DUAL UNION ALL
+        SELECT 'General',             'GENERAL',             'General administrative and miscellaneous reports'                           FROM DUAL
+    ) LOOP
+        MERGE INTO report_module t
+        USING (SELECT m.mcode AS module_code FROM DUAL) s
+           ON (UPPER(TRIM(t.module_code)) = UPPER(TRIM(s.module_code)))
+        WHEN MATCHED THEN
+            UPDATE SET t.module_name = m.mname,
+                       t.description = NVL(t.description, m.mdesc),
+                       t.upd_date    = SYSDATE
+        WHEN NOT MATCHED THEN
+            INSERT (module_name, module_code, description, status, ent_date)
+            VALUES (m.mname, m.mcode, m.mdesc, '1', SYSDATE);
+    END LOOP;
+
+    --------------------------------------------------------------------------
     -- 1. Attendance Reports
     --------------------------------------------------------------------------
     upsert_report(

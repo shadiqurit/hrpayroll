@@ -189,11 +189,21 @@ BEGIN
 
     p('        <div class="re-grid-3">');
     p('          <div class="re-field"><label class="re-lbl" for="reTyp">Module / Category</label><select id="reTyp" class="re-select">');
-    FOR mod_r IN (
-        SELECT column_value AS v FROM TABLE(SYS.ODCIVARCHAR2LIST('ATTENDANCE','LEAVE','PAYROLL','HR','LETTER','GENERAL'))
-    ) LOOP
-        p('            <option value="' || mod_r.v || '"' || CASE WHEN UPPER(l_rec.rep_typ) = mod_r.v THEN ' selected' END || '>' || INITCAP(mod_r.v) || '</option>');
-    END LOOP;
+    DECLARE
+        l_cur_typ VARCHAR2(30) := UPPER(TRIM(NVL(l_rec.rep_typ, 'GENERAL')));
+    BEGIN
+        FOR mod_r IN (
+            SELECT UPPER(TRIM(rm.module_code)) AS v,
+                   rm.module_name              AS lbl,
+                   rm.module_id                AS ord_id
+              FROM report_module rm
+             WHERE UPPER(TRIM(NVL(rm.status, '1'))) IN ('1', 'A', 'Y', 'ACTIVE')
+                OR UPPER(TRIM(rm.module_code)) = l_cur_typ
+             ORDER BY rm.module_id, rm.module_name
+        ) LOOP
+            p('            <option value="' || ha(mod_r.v) || '"' || CASE WHEN l_cur_typ = mod_r.v THEN ' selected' END || '>' || h(mod_r.lbl) || '</option>');
+        END LOOP;
+    END;
     p('          </select></div>');
 
     p('          <div class="re-field"><label class="re-lbl" for="reComId">Company Scope</label><select id="reComId" class="re-select">');

@@ -23,7 +23,7 @@ DECLARE
     l_url_perm      VARCHAR2(1000);
     l_url_new       VARCHAR2(1000);
 
-    TYPE t_mod_rec IS RECORD (mod_name VARCHAR2(40), mod_cnt PLS_INTEGER);
+    TYPE t_mod_rec IS RECORD (mod_code VARCHAR2(40), mod_name VARCHAR2(100), mod_cnt PLS_INTEGER);
     TYPE t_mod_tab IS TABLE OF t_mod_rec INDEX BY PLS_INTEGER;
     l_mods t_mod_tab;
 
@@ -68,13 +68,15 @@ BEGIN
     -- Summary KPIs & module counts
     FOR m IN (
         SELECT rc.rep_typ,
+               MAX(rc.module_name) AS module_name,
                COUNT(*) AS cnt,
                SUM(CASE WHEN rc.is_active = 'Y' THEN 1 ELSE 0 END) AS act_cnt
           FROM v_report_catalog rc
          GROUP BY rc.rep_typ
-         ORDER BY rc.rep_typ
+         ORDER BY MAX(rc.module_name)
     ) LOOP
-        l_mods(l_mods.COUNT + 1).mod_name := m.rep_typ;
+        l_mods(l_mods.COUNT + 1).mod_code := m.rep_typ;
+        l_mods(l_mods.COUNT).mod_name     := m.module_name;
         l_mods(l_mods.COUNT).mod_cnt      := m.cnt;
         l_total_cnt    := l_total_cnt + m.cnt;
         l_active_cnt   := l_active_cnt + m.act_cnt;
@@ -125,7 +127,7 @@ BEGIN
     p('  <div class="rm-pills" id="rmModPills">');
     p('    <button type="button" class="rm-pill is-active" data-mod="ALL">All Modules <span class="rm-pill-cnt">' || l_total_cnt || '</span></button>');
     FOR i IN 1 .. l_mods.COUNT LOOP
-        p('    <button type="button" class="rm-pill" data-mod="' || ha(l_mods(i).mod_name) || '">' || h(INITCAP(l_mods(i).mod_name)) || ' <span class="rm-pill-cnt">' || l_mods(i).mod_cnt || '</span></button>');
+        p('    <button type="button" class="rm-pill" data-mod="' || ha(l_mods(i).mod_code) || '">' || h(l_mods(i).mod_name) || ' <span class="rm-pill-cnt">' || l_mods(i).mod_cnt || '</span></button>');
     END LOOP;
     p('  </div>');
     p('</div>');

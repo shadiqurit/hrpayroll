@@ -35,7 +35,8 @@ DECLARE
     l_admin_perm_url VARCHAR2(1000);
 
     TYPE t_cat_rec IS RECORD (
-        cat_name VARCHAR2(50),
+        cat_code VARCHAR2(50),
+        cat_name VARCHAR2(100),
         cat_cnt  PLS_INTEGER
     );
     TYPE t_cat_tab IS TABLE OF t_cat_rec INDEX BY PLS_INTEGER;
@@ -116,6 +117,7 @@ BEGIN
     --------------------------------------------------------------------------
     FOR c IN (
         SELECT rc.rep_typ,
+               MAX(rc.module_name) AS module_name,
                COUNT(*) AS cnt,
                SUM(CASE WHEN fav.report_id IS NOT NULL THEN 1 ELSE 0 END) AS fav_cnt
           FROM v_report_catalog rc
@@ -127,9 +129,10 @@ BEGIN
            AND (rc.com_id IS NULL OR l_com_id IS NULL OR rc.com_id = l_com_id)
            AND pkg_report_dashboard.can_access_report(l_user_id, rc.report_id, l_com_id) = 'Y'
          GROUP BY rc.rep_typ
-         ORDER BY rc.rep_typ
+         ORDER BY MAX(rc.module_name)
     ) LOOP
-        l_cats(l_cats.COUNT + 1).cat_name := c.rep_typ;
+        l_cats(l_cats.COUNT + 1).cat_code := c.rep_typ;
+        l_cats(l_cats.COUNT).cat_name     := c.module_name;
         l_cats(l_cats.COUNT).cat_cnt      := c.cnt;
         l_total_reports := l_total_reports + c.cnt;
         l_fav_count     := l_fav_count + c.fav_cnt;
@@ -182,7 +185,7 @@ BEGIN
     p('    <button type="button" class="rd-pill is-active" data-cat="ALL">All Reports <span class="rd-pill-cnt">' || l_total_reports || '</span></button>');
     p('    <button type="button" class="rd-pill" data-cat="FAV"><span class="fa fa-star"></span> Favorites <span class="rd-pill-cnt" id="rdPillFavCnt">' || l_fav_count || '</span></button>');
     FOR i IN 1 .. l_cats.COUNT LOOP
-        p('    <button type="button" class="rd-pill" data-cat="' || ha(l_cats(i).cat_name) || '">' || h(INITCAP(l_cats(i).cat_name)) || ' <span class="rd-pill-cnt">' || l_cats(i).cat_cnt || '</span></button>');
+        p('    <button type="button" class="rd-pill" data-cat="' || ha(l_cats(i).cat_code) || '">' || h(l_cats(i).cat_name) || ' <span class="rd-pill-cnt">' || l_cats(i).cat_cnt || '</span></button>');
     END LOOP;
     p('  </div>');
     p('</div>');
