@@ -15,6 +15,7 @@ DECLARE
     l_join_date       DATE;
     l_jobloc          VARCHAR2(300);
     l_app_leave_type  VARCHAR2(30);
+    l_app_type_change VARCHAR2(30);
     l_app_lt_id       NUMBER;
     l_app_short_code  VARCHAR2(30);
     l_app_type_name   VARCHAR2(100);
@@ -110,6 +111,7 @@ BEGIN
                v.designation, v.department,
                NVL(e.join_date, v.join_date) AS join_date, v.jobloc,
                TRIM(lr.leave_type) AS raw_leave_type,
+               TRIM(lr.app_leave_typ) AS app_leave_typ,
                NVL(lr.applied_date, lr.ent_date) AS applied_date,
                TRUNC(lr.l_start_date) AS l_start_date,
                TRUNC(lr.l_end_date) AS l_end_date,
@@ -131,6 +133,7 @@ BEGIN
         l_join_date      := r.join_date;
         l_jobloc         := r.jobloc;
         l_app_leave_type := r.raw_leave_type;
+        l_app_type_change := r.app_leave_typ;
         l_app_applied_dt := r.applied_date;
         l_app_start_date := r.l_start_date;
         l_app_end_date   := r.l_end_date;
@@ -262,7 +265,10 @@ BEGIN
             WHEN l_app_start_date IS NOT NULL AND l_app_end_date IS NOT NULL
                 THEN ' (' || TO_CHAR(l_app_start_date, 'DD-MON-YYYY', 'NLS_DATE_LANGUAGE=ENGLISH') || ' to ' ||
                      TO_CHAR(l_app_end_date, 'DD-MON-YYYY', 'NLS_DATE_LANGUAGE=ENGLISH') || ')'
-            ELSE '' END || ' [' || esc(l_app_status_txt) || ']</td></tr>' ||
+            ELSE '' END || ' [' || esc(l_app_status_txt) || ']' ||
+        CASE WHEN l_app_type_change IS NOT NULL
+             THEN ' <span style="font-size:11.5px;color:#444">(HRD Type Change: ' || esc(l_app_type_change) || ')</span>'
+             ELSE '' END || '</td></tr>' ||
         '<tr><td class="lbl">Purpose of Leave :</td><td>' || esc(NVL(l_app_purpose, '-')) || '</td></tr>' ||
         '<tr><td class="lbl">Contact Details :</td><td>' || esc(NVL(l_app_contact, '-')) || '</td></tr>' ||
         '</table>' ||

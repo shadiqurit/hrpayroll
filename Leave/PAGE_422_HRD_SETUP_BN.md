@@ -84,7 +84,51 @@ A/A এবং current USER_ID-এর LEAVE_RECORD/PENDING আছে কি ন�
 হয়ে গেলে button আর দেখাবে না। UI condition-এর পরেও package authorization এবং
 repeat-submit checks চালায়।
 
-## 4. Existing process-এই RECORD চালান
+## 4. HRD-এর জন্য Leave Type পরিবর্তনের Select List (`P422_LEAVE_TYPE`)
+
+অনেক সময় employee ভুল leave type-এ আবেদন করেন (যেমন CL-এর জায়গায় EL বা SL হওয়া
+উচিত, অথবা leave policy/rule অনুযায়ী ওই type প্রযোজ্য নয় — যেমন LWP বা অন্য
+type দিতে হবে)। HRD record করার সময়ই leave type বদলাতে পারবেন; package একই
+transaction-এ:
+
+- পুরোনো leave type-এর `LEAVE_CONSUMPTION` row-কে নতুন `LEAVE_TYPE_ID`-তে
+  update করে (ফলে পুরোনো type-এর balance স্বয়ংক্রিয়ভাবে ফেরত আসে এবং নতুন
+  type-এর balance deduct হয়)।
+- Paid leave type (`IS_PAID = 'Y'`) হলে নতুন type-এর allocation ও পর্যাপ্ত
+  balance যাচাই করে; balance কম বা allocation না থাকলে পুরো `RECORD` rollback হয়।
+- Unpaid leave type (`IS_PAID = 'N'`, যেমন LWP) হলে allocation ছাড়াই
+  reclassify করা যায়।
+- `EC` (EL Encashment)-এ পরিবর্তন বা `EC` থেকে পরিবর্তন block করা আছে।
+- `LEAVE_REQUEST.LEAVE_TYPE` নতুন `LT_ID`-তে update হয়, `LEAVE_REQUEST.APP_LEAVE_TYP`-এ
+  `OLD -> NEW` (যেমন `CL -> EL`) এবং `LEAVE_APP_HISTORY.COMMENTS`-এ
+  `[Leave Type Changed: CL -> EL]` audit note সংরক্ষিত হয়।
+
+Page Designer → Page 422 → Create Page Item:
+
+| Property | Value |
+| --- | --- |
+| Name | P422_LEAVE_TYPE |
+| Type | Select List |
+| Label | Leave Type (HRD Record) |
+| List of Values Type | SQL Query (`P_422 HRD leave type LOV.sql`) |
+| Display Extra Values | No |
+| Display Null Value | No |
+| Source Type | SQL Query (return single value) (`P_422 HRD leave type default.sql`) |
+| Source Used | Only when current value in session state is null |
+| Value Required | No |
+| Server-side Condition Type | SQL Query (returns rows) (`P_422 HRD record condition.sql`) |
+
+Inbox edit link থেকে নতুন request খুললে `P422_LEAVE_TYPE`-ও clear করুন (যাতে
+আগের request-এর type না থাকে, কিন্তু validation/balance error হলে HRD-এর
+নির্বাচিত value টিকে থাকে)। এই item-এ Form DML database column mapping
+লাগাবেন না; package এটি atomic-ভাবে update করে।
+
+LOV-তে প্রতিটি active leave type-এর পাশে applicant-এর start-year live balance
+দেখাবে (যেমন `CL - Casual Leave (Current | Bal: 6 / Alloc: 10)`,
+`EL - Earned Leave (Avail: 18 / Alloc: 20)`, `LWP - Leave Without Pay (Unpaid)`),
+যাতে HRD record করার আগেই সঠিক balance দেখে সিদ্ধান্ত নিতে পারেন।
+
+## 5. Existing process-এই RECORD চালান
 
 Processing → existing Update the next:
 
@@ -97,8 +141,8 @@ Processing → existing Update the next:
 | Expression | apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD') |
 
 Code হিসেবে existing `P_422 Update the next.sql`-এর সম্পূর্ণ block রাখুন।
-এটি RECORD request হলে P422_APPROVAL_STATUS উপেক্ষা করে p_action = RECORD
-পাঠায়। মূল call একই:
+এটি RECORD request হলে P422_APPROVAL_STATUS উপেক্ষা করে `p_action = 'RECORD'`
+এবং `p_leave_type = :P422_LEAVE_TYPE` পাঠায়। মূল call একই:
 
 ```sql
 HRMS.pkg_leave_approval.take_action(
@@ -106,9 +150,16 @@ HRMS.pkg_leave_approval.take_action(
     p_company_id => :G_COM_ID,
     p_actor_id   => :USER_ID,
     p_action     => l_action,
-    p_comments   => :P422_COMMENTS
+    p_comments   => :P422_COMMENTS,
+    p_leave_type => CASE WHEN l_action = 'RECORD' THEN :P422_LEAVE_TYPE END
 );
 ```
+
+HRD যদি leave type না বদলান (আগের type-ই রাখেন), তাহলে আগের মতোই শুধু
+`LEAVE_RECORD` step `RECORDED` হবে — কোনো নতুন debit বা consumption পরিবর্তন
+হবে না। Record হয়ে যাওয়ার পরেও কোনো correction প্রয়োজন হলে assigned HRD
+`HRMS.pkg_leave_approval.change_leave_type` call করে একই atomic rules মেনে
+type বদলাতে পারবেন।
 
 দ্বিতীয় RECORD process বানাবেন না; এক submit-এ একটি action process চলবে।
 RECORD-এ normal Form DML বা অন্য status/history update process চলবে না।
@@ -116,7 +167,7 @@ Existing success Branch/Close Dialog-এর request condition-এ RECORD যো�
 সেটি action process-এর পরে চলবে। Report refresh হলে recorded row pending inbox
 থেকে চলে যাবে।
 
-## 5. Approval select list ও remarks
+## 6. Approval select list ও remarks
 
 P422_APPROVAL_STATUS এবং SUBMIT_ACTION button-এর approval-only F/F condition
 আগের মতো রাখুন (`PAGE_422_SETUP_BN.md`-এ query আছে)। HRD recording-এর সময় এগুলো
@@ -127,10 +178,11 @@ RECORD submit-এ Approve/Reject নির্বাচন না চায়।
 
 P422_COMMENTS চাইলে shared Remarks textarea রাখুন; এটি approval-only region-এর
 ভেতরে থাকলে HRD-এর সময়ও render হওয়ার ব্যবস্থা করুন। Optional, সর্বোচ্চ 300
-bytes; Bengali text-এর character count এবং byte count সমান নয়। Stored history
+bytes (leave type পরিবর্তন করলে স্বয়ংক্রিয় `[Leave Type Changed: OLD -> NEW]`
+prefix-সহ মোট 300 bytes); Bengali text-এর character count এবং byte count সমান নয়। Stored history
 COMMENTS column-এ এই item-এর direct Form DML mapping লাগাবেন না; package নেয়।
 
-## 6. Record হওয়ার পরে কী থাকবে
+## 7. Record হওয়ার পরে কী থাকবে
 
 | Field | Result |
 | --- | --- |
@@ -138,8 +190,11 @@ COMMENTS column-এ এই item-এর direct Form DML mapping লাগাব�
 | APPROVAL_STATUS | RECORDED |
 | APPROVAL_DATE | Record করার সময় |
 | UPD_BY | HRD employee-এর numeric USER_ID |
-| COMMENTS | P422_COMMENTS-এর remarks |
+| COMMENTS | P422_COMMENTS-এর remarks (type বদলালে `[Leave Type Changed: OLD -> NEW]` সহ) |
 | LEAVE_REQUEST.LEAVE_STATUS / REQUEST_STATUS | A / A |
+| LEAVE_REQUEST.LEAVE_TYPE | Type বদলালে নতুন numeric `LT_ID` |
+| LEAVE_REQUEST.APP_LEAVE_TYP | Type বদলালে `OLD -> NEW` (যেমন `CL -> EL`) |
+| LEAVE_CONSUMPTION.LEAVE_TYPE_ID | Type বদলালে নতুন `LT_ID` (পুরোনো balance ফেরত, নতুন balance deduct) |
 
 Completed HRD register করতে উপরের HRD-only report query-তে শুধু
 `a.approval_status = 'RECORDED'` দিন। Report columns APPROVAL_DATE, COMMENTS এবং

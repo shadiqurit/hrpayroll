@@ -16,8 +16,9 @@ function sql(text) {
         .replace(/\s+INTO\s+[\s\S]*?\s+FROM/, ' FROM')
         .replace(/\s+FOR UPDATE/g, '').replace(/\bSYSDATE\b/g, 'CURRENT_TIMESTAMP')
         .replace(/\bl_step\.id\b/g, ':history_id').replace(/\bl_step\.approver_level\b/g, ':role')
+        .replace(/\bl_final_comments\b/g, ':p_comments')
         .replace(/\bl_request\.([a-z_]+)/g, ':request_$1')
-        .replace(/\b(p_leave_id|p_company_id|p_actor_id|p_comments|p_active_only|l_value|l_type|l_year|l_allocated|l_consumed|l_company|l_action)\b/g, ':$1');
+        .replace(/(?<!:)\b(p_leave_id|p_company_id|p_actor_id|p_comments|p_active_only|l_value|l_type|l_year|l_allocated|l_consumed|l_company|l_action)\b/g, ':$1');
 }
 function query(text, values = {}, mode = 'all') {
     const compiled = sql(text);
@@ -26,7 +27,7 @@ function query(text, values = {}, mode = 'all') {
 }
 db.exec(`
  CREATE TABLE employees (id INTEGER PRIMARY KEY, com_id INTEGER, status INTEGER);
- CREATE TABLE leave_types (lt_id INTEGER PRIMARY KEY, short_code TEXT, com_id INTEGER, active_flag TEXT);
+ CREATE TABLE leave_types (lt_id INTEGER PRIMARY KEY, short_code TEXT, com_id INTEGER, active_flag TEXT, is_paid TEXT DEFAULT 'Y');
  CREATE TABLE leave_request (leave_id INTEGER PRIMARY KEY, empid INTEGER, leave_type TEXT,
    leave_status TEXT, request_status TEXT, l_start_date TEXT, l_end_date TEXT,
    proposed_days REAL, leave_balance REAL DEFAULT 10, leave_taken REAL DEFAULT 0,
@@ -42,8 +43,8 @@ db.exec(`
    com_id INTEGER, consum_year INTEGER,
    CHECK(leave_id IS NULL OR (consum_year IS NOT NULL AND consum_year=TRUNC(consum_year) AND consumed_days>0)));
  INSERT INTO employees VALUES (10,7,1),(11,7,1),(102,7,1),(105,7,1);
- INSERT INTO leave_types VALUES (1,'CL',NULL,'Y'),(2,'CL',7,'Y'),(3,'SL',8,'Y'),
-   (4,'EL',NULL,'Y'),(5,'OLD',NULL,'N');
+ INSERT INTO leave_types VALUES (1,'CL',NULL,'Y','Y'),(2,'CL',7,'Y','Y'),(3,'SL',8,'Y','Y'),
+   (4,'EL',NULL,'Y','Y'),(5,'OLD',NULL,'N','Y'),(7,'LWP',NULL,'Y','N');
  INSERT INTO leave_allocation VALUES (10,2,2099,10),(11,2,2099,100),(10,4,2099,30),(10,2,2100,20);
  INSERT INTO leave_consumption (empid,leave_type_id,consumed_days,consum_year,start_date,end_date)
  VALUES (10,2,2,2099,'2099-01-01','2099-01-02'),(11,2,50,2099,'2099-01-01','2099-02-19');
@@ -64,13 +65,13 @@ assert.equal(resolveType('01', 7), 1, 'Explicit numeric global ID stays that ID'
 assert.throws(() => resolveType('3', 7), /Missing type/);
 assert.throws(() => resolveType('5', 7), /Missing type/);
 assert.equal(resolveType('5', 7, 0), 5);
-db.exec("INSERT INTO leave_types VALUES(6,'CL',7,'Y');");
+db.exec("INSERT INTO leave_types VALUES(6,'CL',7,'Y','Y');");
 assert.throws(() => resolveType('CL', 7), /Ambiguous type/);
 db.exec('DELETE FROM leave_types WHERE lt_id=6;');
 
 const selects = [...source.matchAll(/SELECT [\s\S]*?;/g)].map(match => match[0]);
-assert.equal(selects.length, 9, 'Review SQL extraction when the procedure changes');
-const [loadRequest, loadCompany, activeActor, finalActor, allocation,
+assert.equal(selects.length, 10, 'Review SQL extraction when the procedure changes');
+const [loadRequest, loadCompany, activeActor, finalActor, loadTypePaid, allocation,
     existingPosting, manualMatch, usedBefore, usedAfter] = selects;
 const insert = source.match(/INSERT INTO leave_consumption[\s\S]*?;/)[0];
 const snapshot = source.match(/UPDATE leave_request[\s\S]*?;/)[0];
@@ -79,8 +80,8 @@ const formattedBalance = read('F_LEAVE_BA.sql').match(/SELECT NVL\(MAX\(balance_
 function balance(year = 2099, type = 2) {
     return db.prepare(sql(formattedBalance)).get({ empid: 10, type_id: type, year });
 }
-function request(id, days, start = '2099-12-31', end = '2100-01-02') {
-    db.prepare("INSERT INTO leave_request(leave_id,empid,leave_type,leave_status,request_status,l_start_date,l_end_date,proposed_days) VALUES(?,10,'CL','A','A',?,?,?)").run(id, start, end, days);
+function request(id, days, start = '2099-12-31', end = '2100-01-02', leaveType = 'CL') {
+    db.prepare("INSERT INTO leave_request(leave_id,empid,leave_type,leave_status,request_status,l_start_date,l_end_date,proposed_days) VALUES(?,10,?,'A','A',?,?,?)").run(id, leaveType, start, end, days);
     db.prepare("INSERT INTO leave_app_history(leave_id,approver_level,approver_id,approval_status,com_id) VALUES(?,'HOD',102,'APPROVED',7)").run(id);
 }
 function post(id, actor = 102) {
@@ -98,17 +99,18 @@ function post(id, actor = 102) {
         throw new Error('Whole-number proposed days required');
     }
     values.l_type = resolveType(req.leave_type, company);
+    const isPaid = Object.values(query(loadTypePaid, values)[0])[0];
     values.l_year = Number(req.l_start_date.slice(0, 4));
     const accounts = query(allocation, values);
-    if (accounts.length !== 1) throw new Error('Missing allocation');
-    values.l_allocated = accounts[0].allocated_days;
+    if (accounts.length > 1 || (isPaid === 'Y' && accounts.length !== 1)) throw new Error('Missing allocation');
+    values.l_allocated = accounts.length === 1 ? accounts[0].allocated_days : null;
     const exists = Object.values(query(existingPosting, values)[0]);
     if (exists[0]) {
         if (exists[0] !== 1 || exists[1] !== 1) throw new Error('Posting mismatch');
     } else {
         if (Object.values(query(manualMatch, values)[0])[0]) throw new Error('Manual match');
         values.l_consumed = Object.values(query(usedBefore, values)[0])[0];
-        if (req.proposed_days > values.l_allocated - values.l_consumed) throw new Error('Insufficient balance');
+        if (isPaid === 'Y' && req.proposed_days > values.l_allocated - values.l_consumed) throw new Error('Insufficient balance');
         query(insert, values, 'run');
     }
     values.l_consumed = Object.values(query(usedAfter, values)[0])[0];
@@ -180,5 +182,13 @@ assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave
 assert.deepEqual(Object.values(balance()),[0,10]);
 post(1001);
 assert.deepEqual(Object.values(balance()),[0,10], 'Retry remains harmless even after the rest of the balance is spent');
+request(1008,2,'2099-06-01','2099-06-02','LWP');
+post(1008);
+const unpaidRow = db.prepare('SELECT leave_type_id, consumed_days FROM leave_consumption WHERE leave_id=1008').get();
+assert.equal(unpaidRow.leave_type_id, 7);
+assert.equal(unpaidRow.consumed_days, 2);
+const unpaidReq = db.prepare('SELECT leave_balance, leave_taken FROM leave_request WHERE leave_id=1008').get();
+assert.equal(unpaidReq.leave_balance, 0);
+assert.equal(unpaidReq.leave_taken, 2);
 db.close();
 console.log('PASS: actual type lookup, allocation/consumption SQL, full start-year charge, whole-day/exact balance, insufficient/missing allocation, safe retries, unique link, manual duplicate/mismatch checks and live balance totals. Oracle execution/locking remains unverified.');

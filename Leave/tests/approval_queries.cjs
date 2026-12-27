@@ -46,6 +46,7 @@ function statement(sql) {
         .replace(/\bp_leave_id\b/g, ':leave_id')
         .replace(/\bp_actor_id\b/g, ':actor_id')
         .replace(/\bp_comments\b/g, ':comments')
+        .replace(/\bl_final_comments\b/g, ':comments')
         .replace(/\bl_action\b/g, ':action');
 }
 function run(sql, values) {
@@ -54,7 +55,7 @@ function run(sql, values) {
     return db.prepare(compiled).run(params);
 }
 const updates = [...source.matchAll(/UPDATE leave_app_history\s+SET[\s\S]*?;/g)].map(match => match[0]);
-assert.equal(updates.length, 5, 'Review SQL extraction if the package changes');
+assert.equal(updates.length, 6, 'Review SQL extraction if the package changes');
 const [resolveActor, cancelAll, activateFinals, cancelAlternatives, activateHRD] = updates;
 const resolveRequest = source.match(/UPDATE leave_request\s+SET leave_status = CASE[\s\S]*?;/)[0];
 const aggregate = source.match(/SELECT COUNT\(CASE WHEN approver_level = 'RP'[\s\S]*?FROM leave_app_history WHERE leave_id = p_leave_id;/)[0];

@@ -14,7 +14,11 @@ CREATE OR REPLACE PACKAGE HRMS.pkg_leave_approval AUTHID DEFINER AS
         p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER);
     PROCEDURE take_action(
         p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
-        p_action VARCHAR2, p_comments VARCHAR2 DEFAULT NULL);
+        p_action VARCHAR2, p_comments VARCHAR2 DEFAULT NULL,
+        p_leave_type VARCHAR2 DEFAULT NULL);
+    PROCEDURE change_leave_type(
+        p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
+        p_new_leave_type VARCHAR2, p_comments VARCHAR2 DEFAULT NULL);
 END pkg_leave_approval;
 /
 
@@ -411,20 +415,29 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
 
     PROCEDURE take_action(
         p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
-        p_action VARCHAR2, p_comments VARCHAR2 DEFAULT NULL) IS
+        p_action VARCHAR2, p_comments VARCHAR2 DEFAULT NULL,
+        p_leave_type VARCHAR2 DEFAULT NULL) IS
         l_request leave_request%ROWTYPE;
         l_step leave_app_history%ROWTYPE;
         l_company NUMBER;
         l_action VARCHAR2(20) := UPPER(TRIM(p_action));
+        l_final_comments VARCHAR2(400);
+        l_old_code VARCHAR2(30);
+        l_new_code VARCHAR2(30);
+        l_changed NUMBER := 0;
     BEGIN
         SAVEPOINT leave_action_start;
         check_actor(p_actor_id);
         IF l_action IS NULL OR l_action NOT IN ('APPROVE', 'REJECT', 'RECORD') THEN
             RAISE_APPLICATION_ERROR(-20810, 'Use APPROVE, REJECT, or RECORD.');
         END IF;
+        IF l_action <> 'RECORD' AND TRIM(p_leave_type) IS NOT NULL THEN
+            RAISE_APPLICATION_ERROR(-20839, 'Leave type can only be changed by HRD during RECORD.');
+        END IF;
         IF LENGTHB(p_comments) > 300 THEN
             RAISE_APPLICATION_ERROR(-20811, 'Comments must fit within 300 bytes.');
         END IF;
+        l_final_comments := p_comments;
         -- Serialize all candidates on their parent so only one decision wins.
         SELECT * INTO l_request FROM leave_request WHERE leave_id = p_leave_id FOR UPDATE;
         SELECT com_id INTO l_company FROM employees WHERE id = l_request.empid;
@@ -441,6 +454,24 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
                OR NVL(l_request.request_status, '#') <> 'A' THEN
                 RAISE_APPLICATION_ERROR(-20813, 'HRD can record only after a final HOD, Plant Head, or MD approval.');
             END IF;
+            IF TRIM(p_leave_type) IS NOT NULL THEN
+                HRMS.reclassify_leave_consumption(
+                    p_leave_id       => p_leave_id,
+                    p_company_id     => p_company_id,
+                    p_actor_id       => p_actor_id,
+                    p_new_leave_type => p_leave_type,
+                    p_old_code       => l_old_code,
+                    p_new_code       => l_new_code,
+                    p_changed        => l_changed
+                );
+                IF l_changed = 1 THEN
+                    l_final_comments := '[Leave Type Changed: ' || l_old_code || ' -> ' || l_new_code || ']'
+                        || CASE WHEN TRIM(p_comments) IS NOT NULL THEN ' ' || TRIM(p_comments) END;
+                    IF LENGTHB(l_final_comments) > 300 THEN
+                        RAISE_APPLICATION_ERROR(-20811, 'Comments including leave type change note must fit within 300 bytes.');
+                    END IF;
+                END IF;
+            END IF;
         ELSE
             IF l_step.approver_level = 'LEAVE_RECORD'
                OR NVL(l_request.leave_status, '#') <> 'F'
@@ -452,7 +483,7 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         UPDATE leave_app_history
            SET approval_status = CASE l_action WHEN 'APPROVE' THEN 'APPROVED'
                                   WHEN 'REJECT' THEN 'REJECTED' ELSE 'RECORDED' END,
-               approval_date = SYSDATE, comments = p_comments,
+               approval_date = SYSDATE, comments = l_final_comments,
                upd_date = SYSDATE, upd_by = p_actor_id
          WHERE id = l_step.id AND approval_status = 'PENDING';
         IF SQL%ROWCOUNT <> 1 THEN
@@ -505,6 +536,74 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
             RAISE_APPLICATION_ERROR(-20818, 'Duplicate pending assignments for one actor require administrator review.');
         WHEN OTHERS THEN
             ROLLBACK TO leave_action_start;
+            RAISE;
+    END;
+
+    PROCEDURE change_leave_type(
+        p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
+        p_new_leave_type VARCHAR2, p_comments VARCHAR2 DEFAULT NULL) IS
+        l_request leave_request%ROWTYPE;
+        l_step leave_app_history%ROWTYPE;
+        l_company NUMBER;
+        l_old_code VARCHAR2(30);
+        l_new_code VARCHAR2(30);
+        l_changed NUMBER := 0;
+        l_note VARCHAR2(400);
+        l_merged VARCHAR2(800);
+    BEGIN
+        SAVEPOINT leave_change_type_start;
+        check_actor(p_actor_id);
+        IF LENGTHB(p_comments) > 300 THEN
+            RAISE_APPLICATION_ERROR(-20811, 'Comments must fit within 300 bytes.');
+        END IF;
+        SELECT * INTO l_request FROM leave_request WHERE leave_id = p_leave_id FOR UPDATE;
+        SELECT com_id INTO l_company FROM employees WHERE id = l_request.empid;
+        IF p_company_id IS NULL OR l_company IS NULL OR l_company <> p_company_id THEN
+            RAISE_APPLICATION_ERROR(-20805, 'Request does not belong to the selected company.');
+        END IF;
+        IF NVL(l_request.leave_status, '#') <> 'A' OR NVL(l_request.request_status, '#') <> 'A' THEN
+            RAISE_APPLICATION_ERROR(-20831, 'Only a final-approved request can have its leave type changed by HRD.');
+        END IF;
+        check_history(p_leave_id, p_company_id);
+        SELECT * INTO l_step FROM leave_app_history
+         WHERE leave_id = p_leave_id AND com_id = p_company_id
+           AND approver_level = 'LEAVE_RECORD' AND approver_id = p_actor_id
+           AND approval_status IN ('PENDING', 'RECORDED') FOR UPDATE;
+        HRMS.reclassify_leave_consumption(
+            p_leave_id       => p_leave_id,
+            p_company_id     => p_company_id,
+            p_actor_id       => p_actor_id,
+            p_new_leave_type => p_new_leave_type,
+            p_old_code       => l_old_code,
+            p_new_code       => l_new_code,
+            p_changed        => l_changed
+        );
+        IF l_changed = 1 THEN
+            l_note := '[Leave Type Changed: ' || l_old_code || ' -> ' || l_new_code || ']'
+                || CASE WHEN TRIM(p_comments) IS NOT NULL THEN ' ' || TRIM(p_comments) END;
+            IF LENGTHB(l_note) > 300 THEN
+                RAISE_APPLICATION_ERROR(-20811, 'Comments including leave type change note must fit within 300 bytes.');
+            END IF;
+            IF l_step.approval_status = 'RECORDED' AND TRIM(l_step.comments) IS NOT NULL THEN
+                l_merged := TRIM(l_step.comments) || ' | ' || l_note;
+                IF LENGTHB(l_merged) <= 300 THEN
+                    l_note := l_merged;
+                END IF;
+            END IF;
+            UPDATE leave_app_history
+               SET comments = l_note, upd_date = SYSDATE, upd_by = p_actor_id
+             WHERE id = l_step.id;
+        END IF;
+        check_history(p_leave_id, l_company);
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            ROLLBACK TO leave_change_type_start;
+            RAISE_APPLICATION_ERROR(-20839, 'Only the assigned HRD recorder can change the leave type for this request.');
+        WHEN TOO_MANY_ROWS THEN
+            ROLLBACK TO leave_change_type_start;
+            RAISE_APPLICATION_ERROR(-20818, 'Duplicate HRD record assignments require administrator review.');
+        WHEN OTHERS THEN
+            ROLLBACK TO leave_change_type_start;
             RAISE;
     END;
 END pkg_leave_approval;

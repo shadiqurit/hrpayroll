@@ -17,11 +17,19 @@ DECLARE
     l_md NUMBER;
     l_hrd NUMBER;
     l_type NUMBER;
+    l_alt_type NUMBER;
+    l_unpaid_type NUMBER;
+    l_type_code VARCHAR2(10);
+    l_alt_code VARCHAR2(10);
     l_count NUMBER;
     l_leave NUMBER;
     l_allocation_id NUMBER;
     l_cases NUMBER := 0;
     l_final_actor NUMBER;
+    l_bal_old_before NUMBER;
+    l_bal_alt_before NUMBER;
+    l_app_typ VARCHAR2(30);
+    l_hrd_comments VARCHAR2(300);
 
     PROCEDURE assert_true(p_ok BOOLEAN, p_message VARCHAR2) IS
     BEGIN
@@ -191,8 +199,21 @@ BEGIN
     assert_true(l_count = 0, 'Ordinary applicant is not a HOD');
     l_final_actor := CASE WHEN l_company = 3 THEN l_plant ELSE l_hod END;
     SELECT MIN(lt_id) INTO l_type FROM leave_types
-     WHERE active_flag = 'Y' AND lt_id > 0 AND (com_id = l_company OR com_id IS NULL);
-    assert_true(l_type IS NOT NULL, 'Active leave type');
+     WHERE active_flag = 'Y' AND lt_id > 0 AND (com_id = l_company OR com_id IS NULL)
+       AND UPPER(TRIM(NVL(short_code, '#'))) <> 'EC'
+       AND NVL(UPPER(TRIM(is_paid)), 'Y') = 'Y';
+    assert_true(l_type IS NOT NULL, 'Active paid leave type');
+    SELECT UPPER(TRIM(NVL(short_code, TO_CHAR(lt_id)))) INTO l_type_code
+      FROM leave_types WHERE lt_id = l_type;
+    SELECT MIN(lt_id) INTO l_alt_type FROM leave_types
+     WHERE active_flag = 'Y' AND lt_id > 0 AND lt_id <> l_type
+       AND (com_id = l_company OR com_id IS NULL)
+       AND UPPER(TRIM(NVL(short_code, '#'))) <> 'EC'
+       AND NVL(UPPER(TRIM(is_paid)), 'Y') = 'Y';
+    IF l_alt_type IS NOT NULL THEN
+        SELECT UPPER(TRIM(NVL(short_code, TO_CHAR(lt_id)))) INTO l_alt_code
+          FROM leave_types WHERE lt_id = l_alt_type;
+    END IF;
 
     -- Each applicant gets 100 days of spare test balance, preserving any native
     -- 2099 usage in the fixture. All allocation changes roll back at the end.
@@ -394,6 +415,98 @@ BEGIN
     SELECT COUNT(*) INTO l_count FROM leave_consumption WHERE leave_id = l_leave;
     assert_true(l_count = 0, 'Unlinked manual usage is not silently posted twice');
     ROLLBACK TO negative_case;
+
+    -- HRD leave type reclassification tests during RECORD and post-record correction.
+    IF l_alt_type IS NOT NULL THEN
+        SAVEPOINT hrd_reclassify_case;
+        SELECT COUNT(*) INTO l_count FROM leave_allocation
+         WHERE empid = l_employee AND leave_type_id = l_alt_type AND allocation_year = 2099;
+        IF l_count = 0 THEN
+            SELECT LEAST(NVL(MIN(allocation_id), 0), 0) - 1 INTO l_allocation_id FROM leave_allocation;
+            INSERT INTO leave_allocation (allocation_id, empid, leave_type_id,
+                allocated_days, allocation_year, allocated_date, com_id)
+            VALUES (l_allocation_id, l_employee, l_alt_type, 0, 2099, DATE '2099-01-01', l_company);
+        END IF;
+        UPDATE leave_allocation
+           SET allocated_days = 10 + (SELECT NVL(SUM(c.consumed_days), 0)
+                 FROM leave_consumption c WHERE c.empid = l_employee
+                   AND c.leave_type_id = l_alt_type AND c.consum_year = 2099)
+         WHERE empid = l_employee AND leave_type_id = l_alt_type AND allocation_year = 2099;
+
+        SELECT balance_days INTO l_bal_old_before FROM v_leave_year_balance
+         WHERE empid = l_employee AND leave_type_id = l_type AND leave_year = 2099;
+        SELECT balance_days INTO l_bal_alt_before FROM v_leave_year_balance
+         WHERE empid = l_employee AND leave_type_id = l_alt_type AND leave_year = 2099;
+
+        -- 1. Non-HRD cannot supply p_leave_type on APPROVE
+        l_leave := new_request(l_employee);
+        pkg_leave_approval.submit_request(l_leave, l_company, l_employee);
+        BEGIN
+            pkg_leave_approval.take_action(l_leave, l_company, l_rp, 'APPROVE', 'Try change', TO_CHAR(l_alt_type));
+            RAISE_APPLICATION_ERROR(-20992, 'RP unexpectedly passed p_leave_type.');
+        EXCEPTION WHEN OTHERS THEN
+            IF SQLCODE <> -20839 THEN RAISE; END IF;
+        END;
+        pkg_leave_approval.take_action(l_leave, l_company, l_rp, 'APPROVE', 'Recommend');
+        pkg_leave_approval.take_action(l_leave, l_company, l_final_actor, 'APPROVE', 'Final approve');
+
+        -- 2. Insufficient target balance rolls back HRD RECORD atomically
+        SAVEPOINT hrd_insuff_case;
+        UPDATE leave_allocation SET allocated_days = 0
+         WHERE empid = l_employee AND leave_type_id = l_alt_type AND allocation_year = 2099;
+        BEGIN
+            pkg_leave_approval.take_action(l_leave, l_company, l_hrd, 'RECORD', 'Insufficient test', TO_CHAR(l_alt_type));
+            RAISE_APPLICATION_ERROR(-20992, 'HRD reclassify unexpectedly succeeded without balance.');
+        EXCEPTION WHEN OTHERS THEN
+            IF SQLCODE <> -20836 THEN RAISE; END IF;
+        END;
+        SELECT COUNT(*) INTO l_count FROM leave_app_history
+         WHERE leave_id = l_leave AND approver_level = 'LEAVE_RECORD' AND approval_status = 'PENDING';
+        assert_true(l_count = 1, 'Failed HRD type change keeps LEAVE_RECORD pending');
+        SELECT COUNT(*) INTO l_count FROM leave_consumption
+         WHERE leave_id = l_leave AND leave_type_id = l_type;
+        assert_true(l_count = 1, 'Failed HRD type change preserves original consumption');
+        ROLLBACK TO hrd_insuff_case;
+
+        -- 3. Successful Paid -> Paid reclassification during HRD RECORD
+        pkg_leave_approval.take_action(l_leave, l_company, l_hrd, 'RECORD', 'Policy adjustment', TO_CHAR(l_alt_type));
+        SELECT COUNT(*) INTO l_count FROM leave_consumption
+         WHERE leave_id = l_leave AND leave_type_id = l_alt_type AND consumed_days = 1 AND upd_by = l_hrd;
+        assert_true(l_count = 1, 'HRD RECORD reclassifies linked consumption in place');
+        SELECT COUNT(*) INTO l_count FROM v_leave_year_balance
+         WHERE empid = l_employee AND leave_type_id = l_type AND leave_year = 2099
+           AND balance_days = l_bal_old_before;
+        assert_true(l_count = 1, 'Original leave type balance is restored after HRD reclassification');
+        SELECT COUNT(*) INTO l_count FROM v_leave_year_balance
+         WHERE empid = l_employee AND leave_type_id = l_alt_type AND leave_year = 2099
+           AND balance_days = l_bal_alt_before - 1;
+        assert_true(l_count = 1, 'Target leave type balance decreases after HRD reclassification');
+        SELECT app_leave_typ INTO l_app_typ FROM leave_request WHERE leave_id = l_leave;
+        assert_true(l_app_typ = l_type_code || ' -> ' || l_alt_code, 'APP_LEAVE_TYP audits OLD -> NEW');
+        SELECT comments INTO l_hrd_comments FROM leave_app_history
+         WHERE leave_id = l_leave AND approver_level = 'LEAVE_RECORD';
+        assert_true(INSTR(l_hrd_comments, '[Leave Type Changed: ' || l_type_code || ' -> ' || l_alt_code || ']') = 1,
+            'HRD history comments record leave type change prefix');
+
+        -- 4. Unpaid target type (IS_PAID = 'N') works without allocation via post-record change_leave_type
+        SELECT LEAST(NVL(MIN(lt_id), 0), 0) - 1 INTO l_unpaid_type FROM leave_types;
+        INSERT INTO leave_types (lt_id, short_code, leave_type_name, annual_quota, is_paid, active_flag, com_id)
+        VALUES (l_unpaid_type, 'LWP', 'Test Unpaid Leave', 0, 'N', 'Y', l_company);
+        pkg_leave_approval.change_leave_type(l_leave, l_company, l_hrd, TO_CHAR(l_unpaid_type), 'Convert to unpaid');
+        SELECT COUNT(*) INTO l_count FROM leave_consumption
+         WHERE leave_id = l_leave AND leave_type_id = l_unpaid_type;
+        assert_true(l_count = 1, 'Post-record change_leave_type supports unpaid leave without allocation');
+        SELECT app_leave_typ INTO l_app_typ FROM leave_request WHERE leave_id = l_leave;
+        assert_true(l_app_typ = l_type_code || ' -> LWP', 'Repeated HRD change preserves original applied code');
+        BEGIN
+            pkg_leave_approval.change_leave_type(l_leave, l_company, l_final_actor, TO_CHAR(l_type), 'Unauthorized');
+            RAISE_APPLICATION_ERROR(-20992, 'Non-HRD unexpectedly called change_leave_type.');
+        EXCEPTION WHEN OTHERS THEN
+            IF SQLCODE <> -20839 THEN RAISE; END IF;
+        END;
+        ROLLBACK TO hrd_reclassify_case;
+        DBMS_OUTPUT.PUT_LINE('PASS HRD leave type reclassification (paid -> paid, rollback, unpaid/LWP, post-record).');
+    END IF;
 
     ROLLBACK TO approval_test_start;
     DBMS_OUTPUT.PUT_LINE('Completed decision cases: ' || l_cases || '; negative/legacy/mapping tests also passed.');

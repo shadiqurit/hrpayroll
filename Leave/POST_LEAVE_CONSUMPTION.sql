@@ -1,11 +1,14 @@
 -- Trusted server API. Called by PKG_LEAVE_APPROVAL only after a final decision.
 -- Caller owns COMMIT. Request + allocation locks protect retries and balance.
+-- Paid leave types (IS_PAID = 'Y') require start-year allocation and sufficient
+-- balance. Unpaid leave types (IS_PAID = 'N', e.g. LWP) do not require allocation.
 CREATE OR REPLACE PROCEDURE HRMS.post_leave_consumption(
     p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER)
     AUTHID DEFINER IS
     l_request leave_request%ROWTYPE;
     l_company NUMBER;
     l_type NUMBER;
+    l_is_paid CHAR(1);
     l_year NUMBER;
     l_allocated NUMBER;
     l_consumed NUMBER;
@@ -38,6 +41,7 @@ BEGIN
         RAISE_APPLICATION_ERROR(-20826, 'Valid leave dates and positive whole-number proposed days are required.');
     END IF;
     l_type := HRMS.fn_leave_type_id(l_request.leave_type, l_company);
+    SELECT NVL(UPPER(TRIM(is_paid)), 'Y') INTO l_is_paid FROM leave_types WHERE lt_id = l_type;
     -- Entire approved quantity is charged to the start-date year, even if the
     -- end date is in the following year. Do not prorate or split PROPOSED_DAYS.
     l_year := EXTRACT(YEAR FROM l_request.l_start_date);
@@ -47,7 +51,10 @@ BEGIN
          FOR UPDATE;
     EXCEPTION
         WHEN NO_DATA_FOUND THEN
-            RAISE_APPLICATION_ERROR(-20834, 'No allocation exists for this employee, leave type, and start year.');
+            IF l_is_paid = 'Y' THEN
+                RAISE_APPLICATION_ERROR(-20834, 'No allocation exists for this employee, leave type, and start year.');
+            END IF;
+            l_allocated := NULL;
         WHEN TOO_MANY_ROWS THEN
             RAISE_APPLICATION_ERROR(-20834, 'Duplicate allocation rows require administrator review.');
     END;
@@ -77,7 +84,7 @@ BEGIN
         END IF;
         SELECT NVL(SUM(consumed_days), 0) INTO l_consumed FROM leave_consumption
          WHERE empid = l_request.empid AND leave_type_id = l_type AND consum_year = l_year;
-        IF l_request.proposed_days > l_allocated - l_consumed THEN
+        IF l_is_paid = 'Y' AND l_request.proposed_days > l_allocated - l_consumed THEN
             RAISE_APPLICATION_ERROR(-20836, 'Insufficient leave balance. Available: '
                 || (l_allocated - l_consumed) || ', requested: ' || l_request.proposed_days);
         END IF;
@@ -92,7 +99,8 @@ BEGIN
     SELECT NVL(SUM(consumed_days), 0) INTO l_consumed FROM leave_consumption
      WHERE empid = l_request.empid AND leave_type_id = l_type AND consum_year = l_year;
     UPDATE leave_request
-       SET leave_balance = l_allocated - l_consumed, leave_taken = l_consumed
+       SET leave_balance = CASE WHEN l_allocated IS NOT NULL THEN l_allocated - l_consumed ELSE 0 END,
+           leave_taken   = l_consumed
      WHERE leave_id = p_leave_id;
 EXCEPTION WHEN OTHERS THEN
     ROLLBACK TO leave_post_start;

@@ -310,7 +310,20 @@ register use the same query with `approval_status = 'RECORDED'`.
 
 `LEAVE_RECORD` is a role/history step, not a new table. Final approval now posts
 `LEAVE_CONSUMPTION` once, linked by LEAVE_ID; HRD records later without another
-debit. Disable any old separate APEX consumption INSERT for this workflow.
+debit. If the employee applied under the wrong leave type or company policy
+disallows the applied type, HRD may select a different active leave type during
+`RECORD` (via optional `p_leave_type` on `take_action`, or later via
+`pkg_leave_approval.change_leave_type`). `RECLASSIFY_LEAVE_CONSUMPTION` locks
+both allocation rows in ascending `LEAVE_TYPE_ID` order, validates target
+allocation/balance for paid leave types (`IS_PAID = 'Y'`) while allowing unpaid
+leave types (`IS_PAID = 'N'`, e.g. LWP) without allocation, blocks `EC`
+reclassification, updates `LEAVE_CONSUMPTION.LEAVE_TYPE_ID` in place (restoring
+the original type's live balance automatically), updates `LEAVE_REQUEST.LEAVE_TYPE`
+and `APP_LEAVE_TYP` (`OLD -> NEW`), and prepends `[Leave Type Changed: OLD -> NEW]`
+to HRD's `LEAVE_APP_HISTORY.COMMENTS`. On Page 422, wire `P422_LEAVE_TYPE` using
+`P_422 HRD leave type LOV.sql` and `P_422 HRD leave type default.sql` (see
+[PAGE_422_HRD_SETUP_BN.md](PAGE_422_HRD_SETUP_BN.md)). Disable any old separate
+APEX consumption INSERT for this workflow.
 Allocation totals remain gross; balance = allocation minus consumption. Entire
 PROPOSED_DAYS is charged to the start-date year, even for cross-year requests.
 An insufficient balance rolls back the final approval and history transition.
