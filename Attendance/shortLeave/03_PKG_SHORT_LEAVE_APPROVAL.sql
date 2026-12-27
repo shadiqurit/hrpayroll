@@ -155,22 +155,28 @@ IS
             RAISE_APPLICATION_ERROR(-20803, 'Multiple active employees for company approval role: ' || p_role);
     END;
 
-    -- Private helper: Resolve active Reporting Person (RP) from EMP_RP (matches PKG_LEAVE_APPROVAL)
+    -- Private helper: Resolve latest active Reporting Person (RP) from EMP_RP.
+    -- If multiple active assignments exist for the same applicant, only the last one is applied.
     FUNCTION reporting_person(p_empid NUMBER) RETURN NUMBER IS
         l_id NUMBER;
     BEGIN
         SELECT rep_person_id
           INTO l_id
-          FROM HRMS.emp_rp
-         WHERE emp_id = p_empid
-           AND UPPER(TRIM(status)) IN ('ACTIVE', '1', 'Y')
-           AND rep_person_id IS NOT NULL;
+          FROM (
+                SELECT r.rep_person_id
+                  FROM HRMS.emp_rp r
+                 WHERE r.emp_id = p_empid
+                   AND UPPER(TRIM(r.status)) IN ('ACTIVE', '1', 'Y')
+                   AND r.rep_person_id IS NOT NULL
+                 ORDER BY NVL(r.upd_date, r.ent_date) DESC NULLS LAST,
+                          r.ent_date DESC NULLS LAST,
+                          r.id DESC NULLS LAST
+               )
+         WHERE ROWNUM = 1;
         RETURN l_id;
     EXCEPTION
         WHEN NO_DATA_FOUND THEN
             RETURN NULL;
-        WHEN TOO_MANY_ROWS THEN
-            RAISE_APPLICATION_ERROR(-20821, 'Multiple active reporting-person assignments for applicant.');
     END;
 
     -- Private helper: Check if an employee holds active DEPT_HEAD role in V_LEAVE_ROLES
