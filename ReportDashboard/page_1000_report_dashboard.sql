@@ -66,6 +66,30 @@ DECLARE
         END IF;
         RETURN '';
     END badge_pill;
+
+    FUNCTION cat_icon(p_code IN VARCHAR2) RETURN VARCHAR2 IS
+    BEGIN
+        CASE UPPER(TRIM(NVL(p_code, 'GENERAL')))
+            WHEN 'ATTENDANCE' THEN RETURN 'fa-calendar-check-o';
+            WHEN 'LEAVE'      THEN RETURN 'fa-calendar-minus-o';
+            WHEN 'PAYROLL'    THEN RETURN 'fa-money';
+            WHEN 'HR'         THEN RETURN 'fa-users';
+            WHEN 'LETTER'     THEN RETURN 'fa-envelope-o';
+            ELSE RETURN 'fa-folder-open-o';
+        END CASE;
+    END cat_icon;
+
+    FUNCTION cat_tint(p_code IN VARCHAR2) RETURN VARCHAR2 IS
+    BEGIN
+        CASE UPPER(TRIM(NVL(p_code, 'GENERAL')))
+            WHEN 'ATTENDANCE' THEN RETURN 'blue';
+            WHEN 'LEAVE'      THEN RETURN 'emerald';
+            WHEN 'PAYROLL'    THEN RETURN 'amber';
+            WHEN 'HR'         THEN RETURN 'violet';
+            WHEN 'LETTER'     THEN RETURN 'rose';
+            ELSE RETURN 'slate';
+        END CASE;
+    END cat_tint;
 BEGIN
     --------------------------------------------------------------------------
     -- 1. Load Logged-in User, Group, and Company Context
@@ -129,7 +153,16 @@ BEGIN
            AND (rc.com_id IS NULL OR l_com_id IS NULL OR rc.com_id = l_com_id)
            AND pkg_report_dashboard.can_access_report(l_user_id, rc.report_id, l_com_id) = 'Y'
          GROUP BY rc.rep_typ
-         ORDER BY MAX(rc.module_name)
+         ORDER BY CASE UPPER(TRIM(rc.rep_typ))
+                      WHEN 'ATTENDANCE' THEN 10
+                      WHEN 'LEAVE'      THEN 20
+                      WHEN 'PAYROLL'    THEN 30
+                      WHEN 'HR'         THEN 40
+                      WHEN 'LETTER'     THEN 50
+                      WHEN 'GENERAL'    THEN 90
+                      ELSE 70
+                  END,
+                  MAX(rc.module_name)
     ) LOOP
         l_cats(l_cats.COUNT + 1).cat_code := c.rep_typ;
         l_cats(l_cats.COUNT).cat_name     := c.module_name;
@@ -179,7 +212,7 @@ BEGIN
     p('<div class="rd-toolbar">');
     p('  <div class="rd-search-wrap">');
     p('    <span class="fa fa-search" aria-hidden="true"></span>');
-    p('    <input type="text" id="rdSearch" class="rd-search-input" placeholder="Search reports by name, module, or description... (Press /)" autocomplete="off">');
+    p('    <input type="text" id="rdSearch" class="rd-search-input" placeholder="Search reports by name, page no, category, or description... (Press /)" autocomplete="off">');
     p('  </div>');
     p('  <div class="rd-pills" id="rdCatPills">');
     p('    <button type="button" class="rd-pill is-active" data-cat="ALL">All Reports <span class="rd-pill-cnt">' || l_total_reports || '</span></button>');
@@ -239,71 +272,112 @@ BEGIN
         END IF;
     END;
 
-    -- Report Cards Grid
-    p('    <div class="rd-grid" id="rdGrid">');
-    FOR r IN (
-        SELECT rc.*,
-               CASE WHEN fav.report_id IS NOT NULL THEN 'Y' ELSE 'N' END AS is_fav
-          FROM v_report_catalog rc
-          LEFT JOIN report_user_favorite fav
-                 ON fav.report_id = rc.report_id
-                AND fav.emp_id    = l_user_id
-         WHERE rc.is_active         = 'Y'
-           AND rc.show_in_dashboard = 'Y'
-           AND (rc.com_id IS NULL OR l_com_id IS NULL OR rc.com_id = l_com_id)
-           AND pkg_report_dashboard.can_access_report(l_user_id, rc.report_id, l_com_id) = 'Y'
-         ORDER BY CASE WHEN fav.report_id IS NOT NULL THEN 0 ELSE 1 END, rc.sl, rc.report_name
-    ) LOOP
-        DECLARE
-            l_pills       VARCHAR2(2000);
-            l_search_blob VARCHAR2(1000) := LOWER(r.report_name || ' ' || r.report_code || ' ' || r.rep_typ || ' ' || r.description);
-        BEGIN
-            l_pills := badge_pill(r.use_single_date, 'Date')
-                    || badge_pill(r.use_year_month,  'Month')
-                    || badge_pill(r.use_date_range,  'Date Range')
-                    || badge_pill(r.use_year_range, 'Year Range')
-                    || badge_pill(r.use_location,   'Location')
-                    || badge_pill(r.use_department, 'Department')
-                    || badge_pill(r.use_employee,   'Employee')
-                    || badge_pill(r.use_category,   'Category');
-
-            p('      <div class="rd-card" tabindex="0"'
-              || ' data-id="'          || r.report_id || '"'
-              || ' data-name="'        || ha(r.report_name) || '"'
-              || ' data-desc="'        || ha(NVL(r.description, 'Configure parameters and run this report.')) || '"'
-              || ' data-cat="'         || ha(r.rep_typ) || '"'
-              || ' data-fav="'         || r.is_fav || '"'
-              || ' data-search="'      || ha(l_search_blob) || '"'
-              || ' data-open-mode="'   || ha(r.open_mode) || '"'
-              || ' data-page-no="'     || NVL(TO_CHAR(r.page_no), '') || '"'
-              || ' data-use-sd="'      || r.use_single_date || '"'
-              || ' data-use-dr="'      || r.use_date_range || '"'
-              || ' data-use-ym="'      || r.use_year_month || '"'
-              || ' data-use-yr="'      || r.use_year_range || '"'
-              || ' data-use-loc="'     || r.use_location || '"'
-              || ' data-use-dept="'    || r.use_department || '"'
-              || ' data-use-emp="'     || r.use_employee || '"'
-              || ' data-use-cat="'     || r.use_category || '"'
-              || '>');
-            p('        <div class="rd-card-top">');
-            p('          <div class="rd-icon-box rd-c-' || ha(LOWER(r.badge_color)) || '"><span class="fa ' || ha(r.icon_class) || '" aria-hidden="true"></span></div>');
-            p('          <div class="rd-card-actions">');
-            p('            <span class="rd-cat-badge">' || h(r.rep_typ) || '</span>');
-            p('            <button type="button" class="rd-fav-btn' || CASE WHEN r.is_fav = 'Y' THEN ' is-fav' END || '" data-fav-id="' || r.report_id || '" title="Toggle Favorite"><span class="fa ' || CASE WHEN r.is_fav = 'Y' THEN 'fa-star' ELSE 'fa-star-o' END || '"></span></button>');
-            p('          </div>');
-            p('        </div>');
-            p('        <h3 class="rd-card-title">' || h(r.report_name) || '</h3>');
-            p('        <p class="rd-card-desc">' || h(NVL(r.description, 'Run or preview this report with dynamic parameters.')) || '</p>');
-            IF l_pills IS NOT NULL THEN
-                p('        <div class="rd-card-params">' || l_pills || '</div>');
+    -- Report Cards Grouped by Category
+    p('    <div class="rd-cat-sections" id="rdGrid">');
+    DECLARE
+        l_curr_cat VARCHAR2(60) := NULL;
+        l_sec_open BOOLEAN      := FALSE;
+    BEGIN
+        FOR r IN (
+            SELECT rc.*,
+                   CASE WHEN fav.report_id IS NOT NULL THEN 'Y' ELSE 'N' END AS is_fav,
+                   COUNT(*) OVER (PARTITION BY rc.rep_typ) AS cat_total_cnt
+              FROM v_report_catalog rc
+              LEFT JOIN report_user_favorite fav
+                     ON fav.report_id = rc.report_id
+                    AND fav.emp_id    = l_user_id
+             WHERE rc.is_active         = 'Y'
+               AND rc.show_in_dashboard = 'Y'
+               AND (rc.com_id IS NULL OR l_com_id IS NULL OR rc.com_id = l_com_id)
+               AND pkg_report_dashboard.can_access_report(l_user_id, rc.report_id, l_com_id) = 'Y'
+             ORDER BY CASE UPPER(TRIM(rc.rep_typ))
+                          WHEN 'ATTENDANCE' THEN 10
+                          WHEN 'LEAVE'      THEN 20
+                          WHEN 'PAYROLL'    THEN 30
+                          WHEN 'HR'         THEN 40
+                          WHEN 'LETTER'     THEN 50
+                          WHEN 'GENERAL'    THEN 90
+                          ELSE 70
+                      END,
+                      rc.module_name,
+                      CASE WHEN fav.report_id IS NOT NULL THEN 0 ELSE 1 END,
+                      rc.sl,
+                      rc.report_name
+        ) LOOP
+            IF l_curr_cat IS NULL OR l_curr_cat <> r.rep_typ THEN
+                IF l_sec_open THEN
+                    p('        </div>');
+                    p('      </section>');
+                END IF;
+                l_curr_cat := r.rep_typ;
+                l_sec_open := TRUE;
+                p('      <section class="rd-cat-section" data-cat-sec="' || ha(r.rep_typ) || '">');
+                p('        <div class="rd-cat-hdr">');
+                p('          <div class="rd-cat-hdr-left">');
+                p('            <span class="rd-cat-icon rd-c-' || cat_tint(r.rep_typ) || '"><span class="fa ' || cat_icon(r.rep_typ) || '" aria-hidden="true"></span></span>');
+                p('            <h2 class="rd-cat-title">' || h(r.module_name) || '</h2>');
+                p('          </div>');
+                p('          <span class="rd-cat-cnt">' || r.cat_total_cnt || CASE WHEN r.cat_total_cnt = 1 THEN ' report' ELSE ' reports' END || '</span>');
+                p('        </div>');
+                p('        <div class="rd-grid">');
             END IF;
-            p('        <div class="rd-card-foot">');
-            p('          <span>' || CASE WHEN r.page_no IS NOT NULL THEN 'Page ' || r.page_no ELSE 'External' END || '</span>');
-            p('          <span class="rd-card-foot-cta">Configure &amp; Run &rarr;</span>');
+
+            DECLARE
+                l_pills       VARCHAR2(2000);
+                l_search_blob VARCHAR2(1200) := LOWER(r.report_name || ' ' || r.report_code || ' ' || r.rep_typ || ' ' || r.module_name || ' page ' || NVL(TO_CHAR(r.page_no), '') || ' ' || r.description);
+            BEGIN
+                l_pills := badge_pill(r.use_single_date, 'Date')
+                        || badge_pill(r.use_year_month,  'Month')
+                        || badge_pill(r.use_date_range,  'Date Range')
+                        || badge_pill(r.use_year_range,  'Year Range')
+                        || badge_pill(r.use_location,    'Location')
+                        || badge_pill(r.use_department,  'Department')
+                        || badge_pill(r.use_employee,    'Employee')
+                        || badge_pill(r.use_category,    'Category');
+
+                p('          <div class="rd-card" tabindex="0"'
+                  || ' data-id="'          || r.report_id || '"'
+                  || ' data-name="'        || ha(r.report_name) || '"'
+                  || ' data-desc="'        || ha(NVL(r.description, 'Configure parameters and run this report.')) || '"'
+                  || ' data-cat="'         || ha(r.rep_typ) || '"'
+                  || ' data-cat-label="'   || ha(r.module_name) || '"'
+                  || ' data-fav="'         || r.is_fav || '"'
+                  || ' data-search="'      || ha(l_search_blob) || '"'
+                  || ' data-open-mode="'   || ha(r.open_mode) || '"'
+                  || ' data-page-no="'     || NVL(TO_CHAR(r.page_no), '') || '"'
+                  || ' data-use-sd="'      || r.use_single_date || '"'
+                  || ' data-use-dr="'      || r.use_date_range || '"'
+                  || ' data-use-ym="'      || r.use_year_month || '"'
+                  || ' data-use-yr="'      || r.use_year_range || '"'
+                  || ' data-use-loc="'     || r.use_location || '"'
+                  || ' data-use-dept="'    || r.use_department || '"'
+                  || ' data-use-emp="'     || r.use_employee || '"'
+                  || ' data-use-cat="'     || r.use_category || '"'
+                  || '>');
+                p('            <div class="rd-card-top">');
+                p('              <div class="rd-icon-box rd-c-' || ha(LOWER(r.badge_color)) || '"><span class="fa ' || ha(r.icon_class) || '" aria-hidden="true"></span></div>');
+                p('              <div class="rd-card-actions">');
+                p('                <span class="rd-cat-badge">' || h(r.module_name) || '</span>');
+                p('                <button type="button" class="rd-fav-btn' || CASE WHEN r.is_fav = 'Y' THEN ' is-fav' END || '" data-fav-id="' || r.report_id || '" title="Toggle Favorite"><span class="fa ' || CASE WHEN r.is_fav = 'Y' THEN 'fa-star' ELSE 'fa-star-o' END || '"></span></button>');
+                p('              </div>');
+                p('            </div>');
+                p('            <h3 class="rd-card-title">' || h(r.report_name) || '</h3>');
+                p('            <p class="rd-card-desc">' || h(NVL(r.description, 'Run or preview this report with dynamic parameters.')) || '</p>');
+                IF l_pills IS NOT NULL THEN
+                    p('            <div class="rd-card-params">' || l_pills || '</div>');
+                END IF;
+                p('            <div class="rd-card-foot">');
+                p('              <span>' || CASE WHEN r.page_no IS NOT NULL THEN 'Page ' || r.page_no ELSE 'External' END || '</span>');
+                p('              <span class="rd-card-foot-cta">Configure &amp; Run &rarr;</span>');
+                p('            </div>');
+                p('          </div>');
+            END;
+        END LOOP;
+        IF l_sec_open THEN
             p('        </div>');
-            p('      </div>');
-        END;
-    END LOOP;
+            p('      </section>');
+        END IF;
+    END;
     p('    </div>');
     p('    <div class="rd-empty-box" id="rdNoMatch" style="display:none; margin-top:14px;">');
     p('      <span class="fa fa-search" aria-hidden="true"></span>');

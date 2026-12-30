@@ -44,6 +44,7 @@ window.HRReportDashboard = (function () {
     shell.dataset.rdInit = '1';
 
     var cards       = Array.prototype.slice.call(shell.querySelectorAll('.rd-card'));
+    var catSections = Array.prototype.slice.call(shell.querySelectorAll('.rd-cat-section'));
     var catPills    = Array.prototype.slice.call(shell.querySelectorAll('.rd-pill'));
     var searchInput = document.getElementById('rdSearch');
     var noMatchBox  = document.getElementById('rdNoMatch');
@@ -116,7 +117,7 @@ window.HRReportDashboard = (function () {
       showError('');
 
       document.getElementById('rdPanelCat').textContent =
-        (card.dataset.cat || 'REPORT') + (card.dataset.pageNo ? ' • PAGE ' + card.dataset.pageNo : '');
+        (card.dataset.catLabel || card.dataset.cat || 'REPORT') + (card.dataset.pageNo ? ' • PAGE ' + card.dataset.pageNo : '');
       document.getElementById('rdPanelTitle').textContent = card.dataset.name || '';
       document.getElementById('rdPanelDesc').textContent  = card.dataset.desc || '';
 
@@ -155,6 +156,13 @@ window.HRReportDashboard = (function () {
         var show  = catOk && txtOk;
         c.style.display = show ? '' : 'none';
         if (show) visibleCount++;
+      });
+      catSections.forEach(function (sec) {
+        var secCards = Array.prototype.slice.call(sec.querySelectorAll('.rd-card'));
+        var secVisible = secCards.filter(function (c) { return c.style.display !== 'none'; }).length;
+        sec.style.display = secVisible > 0 ? '' : 'none';
+        var cntEl = sec.querySelector('.rd-cat-cnt');
+        if (cntEl) cntEl.textContent = secVisible + (secVisible === 1 ? ' report' : ' reports');
       });
       if (noMatchBox) noMatchBox.style.display = (visibleCount === 0) ? 'block' : 'none';
     }
@@ -324,6 +332,12 @@ window.HRReportDashboard = (function () {
       chip.addEventListener('click', function () {
         var target = cards.find(function (c) { return c.dataset.id === chip.dataset.recentId; });
         if (target) {
+          if (target.style.display === 'none') {
+            activeCat = 'ALL';
+            catPills.forEach(function (p) { p.classList.toggle('is-active', p.dataset.cat === 'ALL'); });
+            if (searchInput) searchInput.value = '';
+            applyCatalogFilter();
+          }
           selectCard(target);
           target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }

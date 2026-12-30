@@ -2,8 +2,9 @@
 -- Report Calling Dashboard & Permission System
 -- File: 03_seed_reports_and_permissions.sql
 -- Purpose:
---   Idempotently seed REPORTS with existing HR/Attendance/Leave APEX reports
---   and grant sensible initial User Group permissions (from USER_GROUP.sql).
+--   Idempotently seed REPORT_MODULE and REPORTS with all HR/Attendance/Leave/
+--   Payroll APEX reports (aligned with Report List.html) and grant sensible
+--   initial User Group permissions (from USER_GROUP.sql).
 --   Safe to re-run without creating duplicate rows.
 -- ============================================================================
 
@@ -134,9 +135,9 @@ BEGIN
     -- 0. Seed REPORT_MODULE Lookup Table
     --------------------------------------------------------------------------
     FOR m IN (
-        SELECT 'Attendance' AS mname, 'ATTENDANCE' AS mcode, 'Daily, monthly, manual attendance, short leave and short tour reports' AS mdesc FROM DUAL UNION ALL
-        SELECT 'Leave',               'LEAVE',               'Leave availed, yearly summary, balance, and leave details reports'        FROM DUAL UNION ALL
-        SELECT 'Payroll',             'PAYROLL',             'Salary sheets, payslips, allowances, deductions, and bank advice reports' FROM DUAL UNION ALL
+        SELECT 'Attendance' AS mname, 'ATTENDANCE' AS mcode, 'Daily, monthly, late, manual attendance, and roster reports'             AS mdesc FROM DUAL UNION ALL
+        SELECT 'Leave',               'LEAVE',               'Leave availed, monthly, yearly, short leave/tour, EL, SL, and late leave'  FROM DUAL UNION ALL
+        SELECT 'Payroll',             'PAYROLL',             'Payslips, salary sheets, salary summaries, and bank advice reports'       FROM DUAL UNION ALL
         SELECT 'HR',                  'HR',                  'Employee profile, increment, promotion, confirmation, and contract reports' FROM DUAL UNION ALL
         SELECT 'Letter',              'LETTER',              'Appointment, confirmation, increment, promotion, and contract letters'    FROM DUAL UNION ALL
         SELECT 'General',             'GENERAL',             'General administrative and miscellaneous reports'                           FROM DUAL
@@ -154,14 +155,14 @@ BEGIN
     END LOOP;
 
     --------------------------------------------------------------------------
-    -- 1. Attendance Reports
+    -- 1. Attendance Reports (Group: Attendance — Pages 445, 435, 437, 446, 408, 455)
     --------------------------------------------------------------------------
     upsert_report(
         p_code             => 'ATT_DAILY_STATUS',
-        p_name             => 'Attendance Daily Status',
+        p_name             => 'Daily Attendance Status',
         p_desc             => 'Single-date daily attendance status report (Present, Late, Absent, Leave, Tour) by location and department.',
         p_typ              => 'ATTENDANCE',
-        p_sl               => 5,
+        p_sl               => 10,
         p_icon             => 'fa-calendar-o',
         p_color            => 'cyan',
         p_page_no          => 445,
@@ -179,7 +180,7 @@ BEGIN
         p_name            => 'Monthly Attendance Summary',
         p_desc            => 'Location & department-wise monthly attendance matrix (Present, Absent, Leave, Tour, Holiday, Short Leave/Tour).',
         p_typ             => 'ATTENDANCE',
-        p_sl              => 10,
+        p_sl              => 20,
         p_icon            => 'fa-calendar-check-o',
         p_color           => 'blue',
         p_page_no         => 435,
@@ -193,34 +194,28 @@ BEGIN
     );
 
     upsert_report(
-        p_code            => 'ATT_SHORT_LEAVE_TOUR',
-        p_name            => 'Short Leave / Short Tour List',
-        p_desc            => 'Approved employee-wise short leave and short tour details with start/end time, hours, and remarks.',
+        p_code            => 'ATT_LATE_DETAILS',
+        p_name            => 'Late Attendance Details Report',
+        p_desc            => 'Employee-wise late attendance details (Late IN > 0, excluding 10-minute grace time) with full-period Attendance Summary.',
         p_typ             => 'ATTENDANCE',
-        p_sl              => 20,
+        p_sl              => 30,
         p_icon            => 'fa-clock-o',
-        p_color           => 'cyan',
-        p_page_no         => 438,
+        p_color           => 'rose',
+        p_page_no         => 437,
         p_open_mode       => 'PREVIEW',
         p_use_date_range  => 'O',
-        p_use_location    => 'O',
-        p_use_department  => 'O',
-        p_use_employee    => 'O',
-        p_use_category    => 'O',
-        p_item_from_date  => 'P438_FROM_DATE',
-        p_item_to_date    => 'P438_TO_DATE',
-        p_item_location   => 'P438_LOCATION',
-        p_item_department => 'P438_DEPARTMENT',
-        p_item_employee   => 'P438_EMPLOYEE',
-        p_item_category   => 'P438_REQ_CATEGORY'
+        p_use_employee    => 'R',
+        p_item_from_date  => 'P437_FROM_DATE',
+        p_item_to_date    => 'P437_TO_DATE',
+        p_item_employee   => 'P437_EMPLOYEE'
     );
 
     upsert_report(
         p_code            => 'ATT_MANUAL_ATTENDANCE',
-        p_name            => 'Manual Attendance Report',
+        p_name            => 'Manual Attendance List',
         p_desc            => 'Employee-wise approved manual attendance entries with punch times, hours, and total manual days.',
         p_typ             => 'ATTENDANCE',
-        p_sl              => 30,
+        p_sl              => 40,
         p_icon            => 'fa-hand-pointer-o',
         p_color           => 'amber',
         p_page_no         => 446,
@@ -232,15 +227,39 @@ BEGIN
         p_item_employee   => 'P446_EMLOYEE'
     );
 
+    upsert_report(
+        p_code            => 'ATT_REPORT',
+        p_name            => 'Attendance Report',
+        p_desc            => 'Comprehensive employee attendance register with punch times, status, and duty hours.',
+        p_typ             => 'ATTENDANCE',
+        p_sl              => 50,
+        p_icon            => 'fa-list-alt',
+        p_color           => 'blue',
+        p_page_no         => 408,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'ATT_ROSTER_REPORT',
+        p_name            => 'Roster Report',
+        p_desc            => 'Shift and duty roster schedule report for shift-assigned employees.',
+        p_typ             => 'ATTENDANCE',
+        p_sl              => 60,
+        p_icon            => 'fa-calendar',
+        p_color           => 'slate',
+        p_page_no         => 455,
+        p_open_mode       => 'PREVIEW'
+    );
+
     --------------------------------------------------------------------------
-    -- 2. Leave Reports
+    -- 2. Leave Reports (Group: Leave — Pages 434, 436, 438, 447, 448, 449, 450, 451)
     --------------------------------------------------------------------------
     upsert_report(
         p_code            => 'LV_AVAILED_REPORT',
-        p_name            => 'Leave Availed Report',
+        p_name            => 'Leave Availed Report (Month-Wise)',
         p_desc            => 'Month-wise or date-range summary of SL, CL, EL, Total Leave, and EL Encashment across employees.',
         p_typ             => 'LEAVE',
-        p_sl              => 40,
+        p_sl              => 110,
         p_icon            => 'fa-calendar-minus-o',
         p_color           => 'emerald',
         p_page_no         => 436,
@@ -260,10 +279,10 @@ BEGIN
 
     upsert_report(
         p_code            => 'LV_EMP_DETAILS',
-        p_name            => 'Employee Leave Details & Balance',
+        p_name            => 'Leave Details',
         p_desc            => 'Complete individual leave ledger covering EL carry-forward, CL/SL balances, encashment, and late deductions.',
         p_typ             => 'LEAVE',
-        p_sl              => 50,
+        p_sl              => 120,
         p_icon            => 'fa-id-card-o',
         p_color           => 'violet',
         p_page_no         => 449,
@@ -274,10 +293,10 @@ BEGIN
 
     upsert_report(
         p_code            => 'LV_YEARLY_SUMMARY',
-        p_name            => 'Employee Leave Yearly Summary',
+        p_name            => 'Leave Avail Info',
         p_desc            => 'Year-by-year applied, pending, and approved leave breakdown for a selected employee.',
         p_typ             => 'LEAVE',
-        p_sl              => 60,
+        p_sl              => 130,
         p_icon            => 'fa-bar-chart',
         p_color           => 'rose',
         p_page_no         => 434,
@@ -289,15 +308,149 @@ BEGIN
         p_item_employee   => 'P434_EMPLOYEE'
     );
 
+    upsert_report(
+        p_code            => 'ATT_SHORT_LEAVE_TOUR',
+        p_name            => 'Short Leave / Short Tour List',
+        p_desc            => 'Approved employee-wise short leave and short tour details with start/end time, hours, and remarks.',
+        p_typ             => 'LEAVE',
+        p_sl              => 140,
+        p_icon            => 'fa-clock-o',
+        p_color           => 'cyan',
+        p_page_no         => 438,
+        p_open_mode       => 'PREVIEW',
+        p_use_date_range  => 'O',
+        p_use_location    => 'O',
+        p_use_department  => 'O',
+        p_use_employee    => 'O',
+        p_use_category    => 'O',
+        p_item_from_date  => 'P438_FROM_DATE',
+        p_item_to_date    => 'P438_TO_DATE',
+        p_item_location   => 'P438_LOCATION',
+        p_item_department => 'P438_DEPARTMENT',
+        p_item_employee   => 'P438_EMPLOYEE',
+        p_item_category   => 'P438_REQ_CATEGORY'
+    );
+
+    upsert_report(
+        p_code            => 'LV_MONTHLY_REPORT',
+        p_name            => 'Monthly Leave Report',
+        p_desc            => 'Monthly leave utilization and status report across employees and departments.',
+        p_typ             => 'LEAVE',
+        p_sl              => 150,
+        p_icon            => 'fa-calendar-times-o',
+        p_color           => 'emerald',
+        p_page_no         => 447,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'LV_FOR_LATE_ATT',
+        p_name            => 'Leave for Late Attendance',
+        p_desc            => 'Monthly late-attendance leave deductions (CL, EL, and LWP waterfall) report.',
+        p_typ             => 'LEAVE',
+        p_sl              => 160,
+        p_icon            => 'fa-exclamation-circle',
+        p_color           => 'amber',
+        p_page_no         => 448,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'LV_EARN_LEAVE_STATUS',
+        p_name            => 'Employee Earn Leave Status',
+        p_desc            => 'Earned Leave (EL) entitlement, carry-forward, availed, encashed, and balance status report.',
+        p_typ             => 'LEAVE',
+        p_sl              => 170,
+        p_icon            => 'fa-briefcase',
+        p_color           => 'violet',
+        p_page_no         => 450,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'LV_SICK_LEAVE_NON_OFFICER',
+        p_name            => 'Sick Leave Status for Non-Officer',
+        p_desc            => 'Sick Leave (SL) allocation, consumption, and remaining balance status for non-officer employees.',
+        p_typ             => 'LEAVE',
+        p_sl              => 180,
+        p_icon            => 'fa-medkit',
+        p_color           => 'rose',
+        p_page_no         => 451,
+        p_open_mode       => 'PREVIEW'
+    );
+
     --------------------------------------------------------------------------
-    -- 3. HR & Lifecycle Registers
+    -- 3. Payroll Reports (Group: Payroll — Pages 461, 470, 478, 479, 480)
+    --------------------------------------------------------------------------
+    upsert_report(
+        p_code            => 'PAY_PAYSLIP',
+        p_name            => 'Payslip',
+        p_desc            => 'Individual employee monthly payslip detailing earnings, allowances, deductions, and net payable salary.',
+        p_typ             => 'PAYROLL',
+        p_sl              => 210,
+        p_icon            => 'fa-file-text-o',
+        p_color           => 'blue',
+        p_page_no         => 461,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'PAY_SALARY_SHEET',
+        p_name            => 'Salary Sheet',
+        p_desc            => 'Monthly payroll salary sheet with complete salary breakdown by location and department.',
+        p_typ             => 'PAYROLL',
+        p_sl              => 220,
+        p_icon            => 'fa-table',
+        p_color           => 'emerald',
+        p_page_no         => 470,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'PAY_SALARY_SUMMARY',
+        p_name            => 'Salary Summary',
+        p_desc            => 'Department and location-wise consolidated monthly salary summary totals.',
+        p_typ             => 'PAYROLL',
+        p_sl              => 230,
+        p_icon            => 'fa-pie-chart',
+        p_color           => 'violet',
+        p_page_no         => 479,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'PAY_BANK_ADVICE',
+        p_name            => 'Bank Advice',
+        p_desc            => 'Monthly bank transfer advice letter and employee account disbursement schedule.',
+        p_typ             => 'PAYROLL',
+        p_sl              => 240,
+        p_icon            => 'fa-university',
+        p_color           => 'amber',
+        p_page_no         => 478,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    upsert_report(
+        p_code            => 'PAY_BANK_ADVICE_OS',
+        p_name            => 'Bank Advice OS',
+        p_desc            => 'Outstation / outside-bank salary disbursement advice report.',
+        p_typ             => 'PAYROLL',
+        p_sl              => 250,
+        p_icon            => 'fa-credit-card',
+        p_color           => 'cyan',
+        p_page_no         => 480,
+        p_open_mode       => 'PREVIEW'
+    );
+
+    --------------------------------------------------------------------------
+    -- 4. HR & Lifecycle Registers (Group: HR — Pages 501, 520, 523)
     --------------------------------------------------------------------------
     upsert_report(
         p_code            => 'HR_INCREMENT_REG',
         p_name            => 'Increment Register & Letters',
         p_desc            => 'View employee increment register and print batch/individual increment letters.',
         p_typ             => 'HR',
-        p_sl              => 70,
+        p_sl              => 310,
         p_icon            => 'fa-line-chart',
         p_color           => 'emerald',
         p_page_no         => 501,
@@ -309,7 +462,7 @@ BEGIN
         p_name            => 'Contract Renewal Register',
         p_desc            => 'Track contractual employee renewals, salary revisions, and renewal letters.',
         p_typ             => 'HR',
-        p_sl              => 80,
+        p_sl              => 320,
         p_icon            => 'fa-refresh',
         p_color           => 'blue',
         p_page_no         => 520,
@@ -321,7 +474,7 @@ BEGIN
         p_name            => 'Contract Extension Register',
         p_desc            => 'Monitor contract extension history and generate extension letters.',
         p_typ             => 'HR',
-        p_sl              => 90,
+        p_sl              => 330,
         p_icon            => 'fa-file-text-o',
         p_color           => 'slate',
         p_page_no         => 523,
@@ -329,7 +482,7 @@ BEGIN
     );
 
     --------------------------------------------------------------------------
-    -- 4. Default Group Permissions (Super Admin = 1 has automatic full access)
+    -- 5. Default Group Permissions (Super Admin = 1 has automatic full access)
     --    Groups: 2=HR, 3=Accounts, 4=CFO, 5=Director, 6=ED, 7=MD,
     --            8=Payroll, 9=IT Officer, 10=Admin
     --------------------------------------------------------------------------
@@ -337,11 +490,23 @@ BEGIN
     FOR g IN (SELECT COLUMN_VALUE AS gid FROM TABLE(SYS.ODCINUMBERLIST(2, 9, 10))) LOOP
         grant_group_by_code(g.gid, 'ATT_DAILY_STATUS');
         grant_group_by_code(g.gid, 'ATT_MONTHLY_SUMMARY');
-        grant_group_by_code(g.gid, 'ATT_SHORT_LEAVE_TOUR');
+        grant_group_by_code(g.gid, 'ATT_LATE_DETAILS');
         grant_group_by_code(g.gid, 'ATT_MANUAL_ATTENDANCE');
+        grant_group_by_code(g.gid, 'ATT_REPORT');
+        grant_group_by_code(g.gid, 'ATT_ROSTER_REPORT');
         grant_group_by_code(g.gid, 'LV_AVAILED_REPORT');
         grant_group_by_code(g.gid, 'LV_EMP_DETAILS');
         grant_group_by_code(g.gid, 'LV_YEARLY_SUMMARY');
+        grant_group_by_code(g.gid, 'ATT_SHORT_LEAVE_TOUR');
+        grant_group_by_code(g.gid, 'LV_MONTHLY_REPORT');
+        grant_group_by_code(g.gid, 'LV_FOR_LATE_ATT');
+        grant_group_by_code(g.gid, 'LV_EARN_LEAVE_STATUS');
+        grant_group_by_code(g.gid, 'LV_SICK_LEAVE_NON_OFFICER');
+        grant_group_by_code(g.gid, 'PAY_PAYSLIP');
+        grant_group_by_code(g.gid, 'PAY_SALARY_SHEET');
+        grant_group_by_code(g.gid, 'PAY_SALARY_SUMMARY');
+        grant_group_by_code(g.gid, 'PAY_BANK_ADVICE');
+        grant_group_by_code(g.gid, 'PAY_BANK_ADVICE_OS');
         grant_group_by_code(g.gid, 'HR_INCREMENT_REG');
         grant_group_by_code(g.gid, 'HR_CONTRACT_RENEWAL');
         grant_group_by_code(g.gid, 'HR_CONTRACT_EXT');
@@ -351,10 +516,21 @@ BEGIN
     FOR g IN (SELECT COLUMN_VALUE AS gid FROM TABLE(SYS.ODCINUMBERLIST(5, 6, 7))) LOOP
         grant_group_by_code(g.gid, 'ATT_DAILY_STATUS');
         grant_group_by_code(g.gid, 'ATT_MONTHLY_SUMMARY');
-        grant_group_by_code(g.gid, 'ATT_SHORT_LEAVE_TOUR');
+        grant_group_by_code(g.gid, 'ATT_LATE_DETAILS');
+        grant_group_by_code(g.gid, 'ATT_REPORT');
+        grant_group_by_code(g.gid, 'ATT_ROSTER_REPORT');
         grant_group_by_code(g.gid, 'LV_AVAILED_REPORT');
         grant_group_by_code(g.gid, 'LV_EMP_DETAILS');
         grant_group_by_code(g.gid, 'LV_YEARLY_SUMMARY');
+        grant_group_by_code(g.gid, 'ATT_SHORT_LEAVE_TOUR');
+        grant_group_by_code(g.gid, 'LV_MONTHLY_REPORT');
+        grant_group_by_code(g.gid, 'LV_FOR_LATE_ATT');
+        grant_group_by_code(g.gid, 'LV_EARN_LEAVE_STATUS');
+        grant_group_by_code(g.gid, 'LV_SICK_LEAVE_NON_OFFICER');
+        grant_group_by_code(g.gid, 'PAY_SALARY_SHEET');
+        grant_group_by_code(g.gid, 'PAY_SALARY_SUMMARY');
+        grant_group_by_code(g.gid, 'PAY_BANK_ADVICE');
+        grant_group_by_code(g.gid, 'PAY_BANK_ADVICE_OS');
         grant_group_by_code(g.gid, 'HR_INCREMENT_REG');
     END LOOP;
 
@@ -362,12 +538,22 @@ BEGIN
     FOR g IN (SELECT COLUMN_VALUE AS gid FROM TABLE(SYS.ODCINUMBERLIST(3, 4, 8))) LOOP
         grant_group_by_code(g.gid, 'ATT_DAILY_STATUS');
         grant_group_by_code(g.gid, 'ATT_MONTHLY_SUMMARY');
+        grant_group_by_code(g.gid, 'ATT_LATE_DETAILS');
+        grant_group_by_code(g.gid, 'ATT_REPORT');
         grant_group_by_code(g.gid, 'LV_AVAILED_REPORT');
         grant_group_by_code(g.gid, 'LV_EMP_DETAILS');
+        grant_group_by_code(g.gid, 'LV_MONTHLY_REPORT');
+        grant_group_by_code(g.gid, 'LV_FOR_LATE_ATT');
+        grant_group_by_code(g.gid, 'LV_EARN_LEAVE_STATUS');
+        grant_group_by_code(g.gid, 'PAY_PAYSLIP');
+        grant_group_by_code(g.gid, 'PAY_SALARY_SHEET');
+        grant_group_by_code(g.gid, 'PAY_SALARY_SUMMARY');
+        grant_group_by_code(g.gid, 'PAY_BANK_ADVICE');
+        grant_group_by_code(g.gid, 'PAY_BANK_ADVICE_OS');
         grant_group_by_code(g.gid, 'HR_INCREMENT_REG');
     END LOOP;
 
     COMMIT;
-    DBMS_OUTPUT.PUT_LINE('Seeded reports and default user group permissions successfully.');
+    DBMS_OUTPUT.PUT_LINE('Seeded all reports (Attendance, Leave, Payroll, HR) and default user group permissions successfully.');
 END;
 /

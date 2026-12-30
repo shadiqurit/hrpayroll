@@ -11,7 +11,7 @@ A modern, unified **Report Calling Dashboard** with **User Group + Employee-wise
 | `00_install.sql` | Master SQL*Plus / SQLcl / SQL Developer installer (`01` → `02` → `03` + validation) |
 | `01_report_dashboard_schema.sql` | Extends `REPORTS` idempotently; creates `REPORT_GROUP_PERM`, `REPORT_EMP_PERM`, `REPORT_DASHBOARD_ACCESS`, `REPORT_USER_FAVORITE`, `REPORT_RUN_LOG`, triggers, and views |
 | `02_pkg_report_dashboard.sql` | `PKG_REPORT_DASHBOARD` permission engine, APEX URL & parameter mapper, AJAX JSON handlers, and Admin APIs |
-| `03_seed_reports_and_permissions.sql` | Registers existing HR/Attendance/Leave APEX reports (`434, 435, 436, 438, 446, 449, 501, 520, 523`) with exact item mappings and initial `USER_GROUP` permissions |
+| `03_seed_reports_and_permissions.sql` | Registers all Attendance (`408, 435, 437, 445, 446, 455`), Leave (`434, 436, 438, 447, 448, 449, 450, 451`), Payroll (`461, 470, 478, 479, 480`), and HR (`501, 520, 523`) APEX reports with group categories, parameter mappings, and initial `USER_GROUP` permissions |
 | `page_1000_report_dashboard.sql` | **Page 1000** PL/SQL Dynamic Content source (HTML markup only, `< 22 KB`) |
 | `page_1000_inline.css` | **Page 1000 → CSS → Inline** styles |
 | `page_1000_functions.js` | **Page 1000 → JavaScript → Function and Global Variable Declaration** |
