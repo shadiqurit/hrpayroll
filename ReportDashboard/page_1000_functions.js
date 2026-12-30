@@ -53,6 +53,9 @@ window.HRReportDashboard = (function () {
     var selCard     = null;
     var activeCat   = 'ALL';
     var lastFullUrl = '';
+    var activePreviewUrl = '';
+    var previewSeq = 0;
+    var previewFallbackTried = false;
     var empCache    = [];
 
     var elSD   = document.getElementById('rdSingleDate');
@@ -200,6 +203,95 @@ window.HRReportDashboard = (function () {
       return true;
     }
 
+    function openInNewTabSafe(url) {
+      if (url) window.open(url, '_blank');
+    }
+
+    function escapeHtmlText(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderFallbackNotice(reason) {
+      var safeUrl = escapeHtmlText(lastFullUrl || activePreviewUrl);
+      var safeReason = escapeHtmlText(reason || 'Your APEX application currently blocks embedded frames (X-Frame-Options: DENY).');
+      modalFrame.srcdoc =
+        '<!DOCTYPE html><html><head><meta charset="utf-8"><style>' +
+        'body{margin:0;padding:36px 24px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:calc(100vh - 72px);}' +
+        '.box{max-width:560px;background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:24px 26px;box-shadow:0 8px 24px rgba(15,23,42,.08);text-align:center;}' +
+        'h3{margin:0 0 8px;font-size:18px;color:#0f172a;}' +
+        'p{margin:0 0 12px;font-size:13.5px;color:#475569;line-height:1.5;}' +
+        '.tip{background:#eff6ff;border:1px solid #bfdbfe;border-radius:9px;padding:10px 12px;font-size:12.5px;color:#1e3a8a;text-align:left;margin-bottom:16px;}' +
+        'a.btn{display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:600;font-size:13.5px;padding:10px 18px;border-radius:9px;}' +
+        'a.btn:hover{background:#1d4ed8;}' +
+        '</style></head><body><div class="box">' +
+        '<h3>Inline Frame Blocked by Server Security Header</h3>' +
+        '<p>' + safeReason + '</p>' +
+        '<div class="tip"><strong>Permanent Fix in Oracle APEX:</strong><br>' +
+        'Go to <em>Shared Components &rarr; Security Attributes &rarr; Browser Security &rarr; Embed in Frames</em> and select <strong>Allow from same origin</strong>.</div>' +
+        (safeUrl ? '<a class="btn" href="' + safeUrl + '" target="_blank" rel="noopener">Open Report in New Tab &rarr;</a>' : '') +
+        '</div></body></html>';
+    }
+
+    function tryFetchHtmlFallback(url, seq) {
+      previewFallbackTried = true;
+      var resolved;
+      try {
+        resolved = new URL(url, window.location.href);
+      } catch (e) {
+        if (modalLoader) modalLoader.style.display = 'none';
+        renderFallbackNotice('Unable to embed this URL in a preview frame.');
+        return;
+      }
+      if (resolved.origin !== window.location.origin) {
+        if (modalLoader) modalLoader.style.display = 'none';
+        renderFallbackNotice('Cross-origin report URL cannot be embedded inside the preview frame.');
+        return;
+      }
+
+      fetch(resolved.href, { credentials: 'same-origin' })
+        .then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.text();
+        })
+        .then(function (html) {
+          if (seq !== previewSeq || !modal.classList.contains('is-open')) return;
+          var parser = new DOMParser();
+          var doc = parser.parseFromString(html, 'text/html');
+          var printable = doc.getElementById('divToPrint');
+          if (printable) {
+            var baseHref = escapeHtmlText(resolved.href);
+            modalFrame.srcdoc =
+              '<!DOCTYPE html><html><head><meta charset="utf-8"><base href="' + baseHref + '">' +
+              '<style>html,body{margin:0;padding:12px;background:#fff;}</style></head><body>' +
+              '<div id="divToPrint">' + printable.innerHTML + '</div>' +
+              '</body></html>';
+          } else {
+            if (modalLoader) modalLoader.style.display = 'none';
+            renderFallbackNotice('This interactive report page cannot be embedded while APEX "Embed in Frames" is set to Deny.');
+          }
+        })
+        .catch(function () {
+          if (seq !== previewSeq || !modal.classList.contains('is-open')) return;
+          if (modalLoader) modalLoader.style.display = 'none';
+          renderFallbackNotice('Could not load the report preview frame (X-Frame-Options: DENY).');
+        });
+    }
+
+    function closePreviewModal() {
+      previewSeq++;
+      activePreviewUrl = '';
+      previewFallbackTried = false;
+      modal.classList.remove('is-open');
+      if (modalFrame) {
+        modalFrame.removeAttribute('srcdoc');
+        modalFrame.src = 'about:blank';
+      }
+    }
+
     function launchReport(forceMode) {
       if (!validateSelected()) return;
       var btnP = document.getElementById('rdBtnPreview');
@@ -231,15 +323,19 @@ window.HRReportDashboard = (function () {
           lastFullUrl = res.fullUrl || res.previewUrl;
           var mode = forceMode || res.openMode || 'PREVIEW';
           if (mode === 'NEW_TAB') {
-            window.open(lastFullUrl, '_blank');
+            openInNewTabSafe(lastFullUrl);
           } else if (mode === 'SAME_TAB') {
             window.location.href = lastFullUrl;
           } else {
+            previewSeq++;
+            activePreviewUrl = res.previewUrl || lastFullUrl;
+            previewFallbackTried = false;
             modalTitle.textContent = res.reportName || selCard.dataset.name;
             modalSub.textContent   = res.paramSummary || 'Default Parameters';
             modalLoader.style.display = 'flex';
             modal.classList.add('is-open');
-            modalFrame.src = res.previewUrl || lastFullUrl;
+            modalFrame.removeAttribute('srcdoc');
+            modalFrame.src = activePreviewUrl;
           }
         },
         error: function () {
@@ -369,7 +465,10 @@ window.HRReportDashboard = (function () {
           activeSearch.focus();
         } else if (e.key === 'Escape' && activeModal && activeModal.classList.contains('is-open')) {
           activeModal.classList.remove('is-open');
-          if (activeFrame) activeFrame.src = 'about:blank';
+          if (activeFrame) {
+            activeFrame.removeAttribute('srcdoc');
+            activeFrame.src = 'about:blank';
+          }
         }
       });
     }
@@ -433,17 +532,37 @@ window.HRReportDashboard = (function () {
     // Modal controls
     if (modalFrame) {
       modalFrame.addEventListener('load', function () {
-        if (modalLoader) modalLoader.style.display = 'none';
+        if (!modal.classList.contains('is-open') || !activePreviewUrl) {
+          if (modalLoader) modalLoader.style.display = 'none';
+          return;
+        }
+        if (previewFallbackTried) {
+          if (modalLoader) modalLoader.style.display = 'none';
+          return;
+        }
+        var blocked = false;
+        try {
+          var doc = modalFrame.contentDocument || (modalFrame.contentWindow && modalFrame.contentWindow.document);
+          var href = doc && doc.location ? doc.location.href : '';
+          if (!doc || !doc.body || href === 'about:blank' || href.indexOf('chrome-error://') === 0) {
+            blocked = true;
+          }
+        } catch (err) {
+          // Cross-origin error page (e.g. X-Frame-Options: DENY -> "refused to connect")
+          blocked = true;
+        }
+        if (blocked) {
+          tryFetchHtmlFallback(activePreviewUrl, previewSeq);
+        } else if (modalLoader) {
+          modalLoader.style.display = 'none';
+        }
       });
     }
     var btnClose  = document.getElementById('rdModalClose');
     var btnPopout = document.getElementById('rdModalPopout');
     var btnPrint  = document.getElementById('rdModalPrint');
     if (btnClose) {
-      btnClose.addEventListener('click', function () {
-        modal.classList.remove('is-open');
-        modalFrame.src = 'about:blank';
-      });
+      btnClose.addEventListener('click', closePreviewModal);
     }
     if (btnPopout) {
       btnPopout.addEventListener('click', function () {
