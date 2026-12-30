@@ -480,7 +480,8 @@ BEGIN
 
     sys.htp.p('</tbody></table>' ||
         '<div class="approved"><p><strong>Approved by :</strong> ' ||
-        CASE WHEN l_approved_by IS NOT NULL THEN esc(l_approved_by)
-             WHEN l_app_status = 'R' THEN 'Rejected' ELSE '' END ||
+        CASE WHEN l_app_status = 'R' THEN 'Rejected'
+             WHEN l_approved_by IS NOT NULL THEN esc(l_approved_by)
+             ELSE '' END ||
         '</p></div></div></div>');
 END;

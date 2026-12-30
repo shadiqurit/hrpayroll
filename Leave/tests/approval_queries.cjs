@@ -55,13 +55,13 @@ function run(sql, values) {
     return db.prepare(compiled).run(params);
 }
 const updates = [...source.matchAll(/UPDATE leave_app_history\s+SET[\s\S]*?;/g)].map(match => match[0]);
-assert.equal(updates.length, 6, 'Review SQL extraction if the package changes');
+assert.equal(updates.length, 7, 'Review SQL extraction if the package changes');
 const [resolveActor, cancelAll, activateFinals, cancelAlternatives, activateHRD] = updates;
 const resolveRequest = source.match(/UPDATE leave_request\s+SET leave_status = CASE[\s\S]*?;/)[0];
 const aggregate = source.match(/SELECT COUNT\(CASE WHEN approver_level = 'RP'[\s\S]*?FROM leave_app_history WHERE leave_id = p_leave_id;/)[0];
 const variables = aggregate.match(/\bINTO ([\s\S]*?)\s+FROM/)[1].split(',').map(name => name.trim());
 const aggregateSQL = aggregate.replace(/\s+INTO [\s\S]*?\s+FROM/, ' FROM');
-const groupExpressions = [...source.matchAll(/l_valid := ([\s\S]*?);/g)].map(match => match[1]);
+const groupExpressions = [...source.matchAll(/l_valid :=\s+([\s\S]*?);/g)].map(match => match[1]);
 assert.equal(groupExpressions.length, 3);
 function validGroup(status) {
     const counts = Object.values(db.prepare(statement(aggregateSQL)).get({ leave_id: 1 }));
@@ -179,13 +179,22 @@ const viewSQL = fs.readFileSync(path.join(root, 'V_LEAVE_APPROVAL_STEPS.sql'), '
 const finalGroups = db.prepare(oracleQuery(viewSQL)).all().filter(row => row.approver_level !== 'LEAVE_RECORD');
 assert.ok(finalGroups.every(row => row.step_no === 20));
 
-// A person may approve at the final tier and then record separately as HRD.
+// A person may approve at the final tier and then record or reject separately as HRD.
 seed([['HOD', 102], ['PLANT_HEAD', 103]], false);
 db.exec("UPDATE leave_app_history SET approver_id=103 WHERE approver_level='LEAVE_RECORD';");
 decide(103, 'APPROVE');
 assert.equal(report().leave_status, 'Approved');
 decide(103, 'RECORD');
 assert.equal(report().leave_status, 'Approved');
+
+// HRD may also reject after final approval; state becomes R/F with LEAVE_RECORD = REJECTED.
+seed([['HOD', 102]], true);
+decide(101, 'APPROVE');
+decide(102, 'APPROVE');
+assert.deepEqual({ ...decide(105, 'REJECT') }, { leave_status: 'R', request_status: 'F' });
+assert.equal(report().leave_status, 'Rejected');
+assert.equal(db.prepare("SELECT approval_status FROM leave_app_history WHERE approver_level='LEAVE_RECORD'").get().approval_status, 'REJECTED');
+assert.equal(db.prepare("SELECT approval_status FROM leave_app_history WHERE approver_level='HOD'").get().approval_status, 'APPROVED');
 db.exec('INSERT INTO leave_allocation VALUES (10,1,2099,10); INSERT INTO leave_consumption VALUES (NULL,10,1,2099,2);');
 assert.equal(report().leave_balance, 8);
 assert.equal(report().leave_taken, 2);

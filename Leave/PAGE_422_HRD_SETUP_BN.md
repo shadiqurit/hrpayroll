@@ -66,23 +66,35 @@ SELECT a.*
  ORDER BY a.leave_id;
 ```
 
-## 3. RECORD button
+## 3. RECORD ও HRD_REJECT buttons
 
-Page Designer → Page 422 → Create Button:
+Page Designer → Page 422 → Create two buttons for HRD:
 
-| Property | Value |
-| --- | --- |
-| Name | RECORD |
-| Label | Record by HRD |
-| Action | Submit Page |
-| Database Action | None / no database action |
-| Execute Validations | Yes |
-| Server-side Condition Type | SQL Query (returns rows) |
+| Property | Record Button | Reject Button |
+| --- | --- | --- |
+| Name | RECORD | HRD_REJECT |
+| Label | Record by HRD | Reject by HRD |
+| Action | Submit Page | Submit Page |
+| Database Action | None / no database action | None / no database action |
+| Execute Validations | Yes | Yes |
+| Server-side Condition Type | SQL Query (returns rows) | SQL Query (returns rows) |
 
-Condition code হিসেবে `P_422 HRD record condition.sql` দিন। এটি selected request
-A/A এবং current USER_ID-এর LEAVE_RECORD/PENDING আছে কি না পরীক্ষা করে। Record
-হয়ে গেলে button আর দেখাবে না। UI condition-এর পরেও package authorization এবং
-repeat-submit checks চালায়।
+দুটি button-এরই Condition code হিসেবে `P_422 HRD record condition.sql` দিন।
+এটি selected request A/A এবং current USER_ID-এর LEAVE_RECORD/PENDING আছে কি না
+পরীক্ষা করে। Record বা Reject হয়ে গেলে দুটো button-ই আর দেখাবে না।
+HRD যেকোনো ধরনের leave (CL, SL, EL, RL, LWP, EC বা যেকোনো leave type)
+`HRD_REJECT` দিয়ে reject করতে পারবেন। HRD reject করলে package একই
+transaction-এ:
+
+- `LEAVE_CONSUMPTION`-এ posted row delete করে employee-এর live balance ফেরত দেয়।
+- `LEAVE_APP_HISTORY`-তে `LEAVE_RECORD` step `REJECTED` করে (HRD-এর remarks ও
+  সময়সহ; আগের RP/HOD approval audit history অক্ষত থাকে)।
+- `LEAVE_REQUEST`-এ `LEAVE_STATUS = 'R'` ও `REQUEST_STATUS = 'F'` সেট করে।
+- Record হয়ে যাওয়ার পরেও কখনো reject করতে হলে assigned HRD
+  `HRMS.pkg_leave_approval.hrd_reject_request` call করে একই atomic reversal
+  চালাতে পারবেন।
+
+UI condition-এর পরেও package authorization এবং repeat-submit checks চালায়।
 
 ## 4. HRD-এর জন্য Leave Type পরিবর্তনের Select List (`P422_LEAVE_TYPE`)
 
@@ -138,11 +150,12 @@ Processing → existing Update the next:
 | Point | Processing / After Submit |
 | When Button Pressed | খালি; SUBMIT_ACTION-only থাকলে সরান |
 | Server-side Condition Type | PL/SQL Expression |
-| Expression | apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD') |
+| Expression | apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD', 'HRD_REJECT') |
 
 Code হিসেবে existing `P_422 Update the next.sql`-এর সম্পূর্ণ block রাখুন।
-এটি RECORD request হলে P422_APPROVAL_STATUS উপেক্ষা করে `p_action = 'RECORD'`
-এবং `p_leave_type = :P422_LEAVE_TYPE` পাঠায়। মূল call একই:
+এটি RECORD request হলে `p_action = 'RECORD'` ও `p_leave_type = :P422_LEAVE_TYPE`
+পাঠায়, এবং `HRD_REJECT` request হলে `p_action = 'REJECT'` (এবং `p_leave_type = NULL`)
+পাঠায়। মূল call একই:
 
 ```sql
 HRMS.pkg_leave_approval.take_action(
@@ -161,11 +174,11 @@ HRD যদি leave type না বদলান (আগের type-ই রাখ
 `HRMS.pkg_leave_approval.change_leave_type` call করে একই atomic rules মেনে
 type বদলাতে পারবেন।
 
-দ্বিতীয় RECORD process বানাবেন না; এক submit-এ একটি action process চলবে।
-RECORD-এ normal Form DML বা অন্য status/history update process চলবে না।
-Existing success Branch/Close Dialog-এর request condition-এ RECORD যোগ করুন;
-সেটি action process-এর পরে চলবে। Report refresh হলে recorded row pending inbox
-থেকে চলে যাবে।
+দ্বিতীয় RECORD বা HRD_REJECT process বানাবেন না; এক submit-এ একটি action process চলবে।
+RECORD/HRD_REJECT-এ normal Form DML বা অন্য status/history update process চলবে না।
+Existing success Branch/Close Dialog-এর request condition-এ `RECORD` ও `HRD_REJECT`
+যোগ করুন; সেটি action process-এর পরে চলবে। Report refresh হলে recorded বা rejected
+row pending inbox থেকে চলে যাবে।
 
 ## 6. Approval select list ও remarks
 

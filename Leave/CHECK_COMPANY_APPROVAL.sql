@@ -5,7 +5,8 @@ SELECT object_name, object_type, status FROM user_objects
        'TRG_LEAVE_APP_HISTORY_PK', 'TRG_LEAVE_REQUEST_STATUS',
        'TRG_LEAVE_CONSUMPTION_PK', 'FN_LEAVE_TYPE_ID',
        'V_LEAVE_YEAR_BALANCE', 'F_LEAVE_BA',
-       'POST_LEAVE_CONSUMPTION', 'RECLASSIFY_LEAVE_CONSUMPTION');
+       'POST_LEAVE_CONSUMPTION', 'RECLASSIFY_LEAVE_CONSUMPTION',
+       'REVERSE_LEAVE_CONSUMPTION');
 
 SELECT name, type, line, position, text FROM user_errors
  WHERE name IN ('PKG_LEAVE_APPROVAL', 'V_LEAVE_APPROVAL_STEPS',
@@ -13,7 +14,8 @@ SELECT name, type, line, position, text FROM user_errors
        'TRG_LEAVE_APP_HISTORY_PK', 'TRG_LEAVE_REQUEST_STATUS',
        'TRG_LEAVE_CONSUMPTION_PK', 'FN_LEAVE_TYPE_ID',
        'V_LEAVE_YEAR_BALANCE', 'F_LEAVE_BA',
-       'POST_LEAVE_CONSUMPTION', 'RECLASSIFY_LEAVE_CONSUMPTION')
+       'POST_LEAVE_CONSUMPTION', 'RECLASSIFY_LEAVE_CONSUMPTION',
+       'REVERSE_LEAVE_CONSUMPTION')
  ORDER BY name, type, sequence;
 
 -- HRD is required. Plant Head/MD are optional sources, but cannot be duplicated.

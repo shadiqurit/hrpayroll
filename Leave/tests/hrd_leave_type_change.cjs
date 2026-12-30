@@ -11,6 +11,7 @@ const root = path.resolve(__dirname, '..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8');
 
 const reclassSrc = read('RECLASSIFY_LEAVE_CONSUMPTION.sql');
+const reverseSrc = read('REVERSE_LEAVE_CONSUMPTION.sql');
 const pkgSrc = read('PKG_LEAVE_APPROVAL.sql');
 const viewSrc = read('V_LEAVE_APPROVAL.sql');
 const lovSrc = read('P_422 HRD leave type LOV.sql');
@@ -22,10 +23,16 @@ const balanceViewSrc = read('V_LEAVE_YEAR_BALANCE.sql');
 // Structural checks on APEX Page 422 wiring and package contracts
 assert.match(p422ProcSrc, /p_leave_type\s*=>\s*CASE WHEN l_action = 'RECORD' THEN :P422_LEAVE_TYPE END/,
     'Page 422 process passes P422_LEAVE_TYPE only on RECORD');
+assert.match(p422ProcSrc, /ELSIF apex_application\.g_request = 'HRD_REJECT' THEN[\s\S]*l_action := 'REJECT';/,
+    'Page 422 process maps HRD_REJECT button to REJECT action');
 assert.match(pkgSrc, /PROCEDURE take_action[\s\S]*p_leave_type VARCHAR2 DEFAULT NULL/,
     'take_action exposes backwards-compatible optional p_leave_type');
 assert.match(pkgSrc, /PROCEDURE change_leave_type/,
     'PKG_LEAVE_APPROVAL exposes change_leave_type for HRD corrections');
+assert.match(pkgSrc, /PROCEDURE hrd_reject_request/,
+    'PKG_LEAVE_APPROVAL exposes hrd_reject_request for HRD rejections');
+assert.match(pkgSrc, /ELSIF l_action = 'REJECT' AND l_step\.approver_level = 'LEAVE_RECORD' THEN[\s\S]*HRMS\.reverse_leave_consumption/,
+    'take_action calls reverse_leave_consumption when HRD rejects');
 assert.match(pkgSrc, /IF l_action <> 'RECORD' AND TRIM\(p_leave_type\) IS NOT NULL THEN/,
     'Non-RECORD actions reject p_leave_type');
 assert.match(reclassSrc, /LEAST\(l_old_type, l_new_type\)/,
@@ -55,7 +62,7 @@ function toSqlite(sql) {
         .replace(/\bSYSDATE\b/g, 'CURRENT_TIMESTAMP')
         .replace(/EXTRACT\s*\(\s*YEAR\s+FROM\s+([^)]+)\)/gi, 'EXTRACT_YEAR($1)')
         .replace(/\bl_request\.([a-z_]+)/g, ':request_$1')
-        .replace(/(?<!:)\b(p_leave_id|p_company_id|p_actor_id|p_empid|p_type_id|p_year|p_active_only|l_value|l_old_type|l_new_type|l_year|l_new_allocated|l_new_consumed|l_company|l_app_leave_typ)\b/g, ':$1');
+        .replace(/(?<!:)\b(p_leave_id|p_company_id|p_actor_id|p_empid|p_type_id|p_year|p_active_only|l_value|l_old_type|l_new_type|l_type|l_year|l_allocated|l_consumed|l_new_allocated|l_new_consumed|l_company|l_app_leave_typ)\b/g, ':$1');
 }
 
 function runQuery(sql, values = {}, mode = 'all') {
@@ -318,5 +325,112 @@ assert.deepEqual(reclassify(502, 1, 105, '4'), { changed: 1, oldCode: 'CL', newC
 assert.equal(getBal(4).balance_days, 18, 'Legacy unposted request now debited under target EL');
 assert.equal(db.prepare('SELECT leave_type_id FROM leave_consumption WHERE leave_id=502').get().leave_type_id, 4);
 
+// 11. REVERSE_LEAVE_CONSUMPTION tests (HRD rejects ANY leave type: paid SL, unpaid LWP, EC, legacy)
+const revSelects = [...reverseSrc.matchAll(/SELECT [\s\S]*?;/g)].map(m => m[0]);
+assert.equal(revSelects.length, 9, 'Review SQL extraction if REVERSE_LEAVE_CONSUMPTION changes');
+const [
+    revReqSql, revComSql, revActorSql, revRoleSql, revStepSql,
+    revLinkedSql, revManualSql, revAllocSql, revUsedSql
+] = revSelects;
+const revDeleteSql = reverseSrc.match(/DELETE FROM leave_consumption[\s\S]*?;/)[0];
+const revUpdateReqSql = reverseSrc.match(/UPDATE leave_request[\s\S]*?;/)[0];
+assert.doesNotMatch(revUpdateReqSql, /\bl_has_linked\b/, 'SQL UPDATE must not reference PL/SQL BOOLEAN variable');
+
+function reverseConsumption(leaveId, companyId, actorId) {
+    db.exec('SAVEPOINT rev_sp;');
+    try {
+        const values = { p_leave_id: leaveId, p_company_id: companyId, p_actor_id: actorId };
+        const req = runQuery(revReqSql, values)[0];
+        if (!req) throw new Error('Request not found');
+        Object.assign(values, Object.fromEntries(Object.entries(req).map(([k, v]) => ['request_' + k, v])));
+        const company = Object.values(runQuery(revComSql, values)[0])[0];
+        if (company !== companyId) throw new Error('-20805: Company mismatch');
+        if (req.leave_status !== 'A' || req.request_status !== 'A') throw new Error('-20831: Not approved');
+        if (Object.values(runQuery(revActorSql, values)[0])[0] !== 1) throw new Error('-20804: Inactive actor');
+        if (Object.values(runQuery(revRoleSql, values)[0])[0] !== 1) throw new Error('-20839: Not HRD role');
+        if (Object.values(runQuery(revStepSql, values)[0])[0] !== 1) throw new Error('-20839: No HRD step');
+
+        const linkedRows = runQuery(revLinkedSql, values);
+        const hasLinked = linkedRows.length === 1;
+        if (linkedRows.length > 1) throw new Error('-20835: Duplicate linked consumption');
+        if (hasLinked) {
+            const c = linkedRows[0];
+            if (c.empid !== req.empid || c.com_id !== companyId) throw new Error('-20835: Consumption mismatch');
+            values.l_type = c.leave_type_id;
+            values.l_year = c.consum_year;
+        } else {
+            values.l_year = Number(req.l_start_date.slice(0, 4));
+            try { values.l_type = resolveType(req.leave_type, company, 0); } catch { values.l_type = null; }
+            if (values.l_type != null && Object.values(runQuery(revManualSql, values)[0])[0] > 0) {
+                throw new Error('-20838: Unlinked manual consumption exists');
+            }
+        }
+        values.l_allocated = null;
+        if (values.l_type != null && values.l_year != null) {
+            const allocRows = runQuery(revAllocSql, values);
+            if (allocRows.length > 1) throw new Error('-20834: Duplicate allocation');
+            if (allocRows.length === 1) values.l_allocated = allocRows[0].allocated_days;
+        }
+        if (hasLinked) {
+            assert.equal(runQuery(revDeleteSql, values, 'run').changes, 1);
+        }
+        if (values.l_type != null && values.l_year != null) {
+            values.l_consumed = Object.values(runQuery(revUsedSql, values)[0])[0];
+            runQuery(revUpdateReqSql, values, 'run');
+        }
+        db.exec('RELEASE SAVEPOINT rev_sp;');
+    } catch (err) {
+        db.exec('ROLLBACK TO SAVEPOINT rev_sp; RELEASE SAVEPOINT rev_sp;');
+        throw err;
+    }
+}
+
+// 11a. Unauthorized actor (HOD 102) cannot reverse consumption
+assert.throws(() => reverseConsumption(501, 1, 102), /-20839/);
+
+// 11b. HRD rejects paid SL leave 501 -> linked consumption deleted & SL balance fully restored to 14
+reverseConsumption(501, 1, 105);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave_id=501').get().n, 0);
+assert.equal(getBal(3).balance_days, 14, 'SL balance restored to 14 after HRD rejection');
+assert.equal(db.prepare('SELECT leave_balance, leave_taken FROM leave_request WHERE leave_id=501').get().leave_balance, 14);
+
+// 11c. HRD rejects unpaid LWP leave (no allocation row) cleanly
+db.exec(`
+    INSERT INTO leave_request (leave_id, empid, leave_type, leave_balance, leave_taken,
+        l_start_date, l_end_date, proposed_days, leave_purpose, leave_status, request_status)
+    VALUES (503, 10, '6', 0, 3, '2099-08-01', '2099-08-03', 3, 'Unpaid', 'A', 'A');
+    INSERT INTO leave_app_history (id, leave_id, approver_level, approver_id, approval_status, com_id)
+    VALUES (5, 503, 'HOD', 102, 'APPROVED', 1), (6, 503, 'LEAVE_RECORD', 105, 'PENDING', 1);
+    INSERT INTO leave_consumption (leave_id, empid, leave_type_id, consumed_days, start_date, end_date, ent_by, com_id, consum_year)
+    VALUES (503, 10, 6, 3, '2099-08-01', '2099-08-03', 102, 1, 2099);
+`);
+reverseConsumption(503, 1, 105);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave_id=503').get().n, 0);
+assert.equal(db.prepare('SELECT leave_balance, leave_taken FROM leave_request WHERE leave_id=503').get().leave_taken, 0);
+
+// 11d. HRD rejects EC leave type too (any leave type is rejectable by HRD)
+db.exec(`
+    INSERT INTO leave_request (leave_id, empid, leave_type, leave_balance, leave_taken,
+        l_start_date, l_end_date, proposed_days, leave_purpose, leave_status, request_status)
+    VALUES (504, 10, '7', 0, 5, '2099-09-01', '2099-09-01', 5, 'Encashment', 'A', 'A');
+    INSERT INTO leave_app_history (id, leave_id, approver_level, approver_id, approval_status, com_id)
+    VALUES (7, 504, 'HOD', 102, 'APPROVED', 1), (8, 504, 'LEAVE_RECORD', 105, 'RECORDED', 1);
+    INSERT INTO leave_consumption (leave_id, empid, leave_type_id, consumed_days, start_date, end_date, ent_by, com_id, consum_year)
+    VALUES (504, 10, 7, 5, '2099-09-01', '2099-09-01', 102, 1, 2099);
+`);
+reverseConsumption(504, 1, 105);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave_id=504').get().n, 0);
+
+// 11e. Legacy approved leave with unlinked manual consumption is safely blocked (-20838)
+db.exec(`
+    INSERT INTO leave_request (leave_id, empid, leave_type, l_start_date, l_end_date, proposed_days, leave_status, request_status)
+    VALUES (505, 10, '2', '2099-10-01', '2099-10-02', 2, 'A', 'A');
+    INSERT INTO leave_app_history (id, leave_id, approver_level, approver_id, approval_status, com_id)
+    VALUES (9, 505, 'HOD', 102, 'APPROVED', 1), (10, 505, 'LEAVE_RECORD', 105, 'PENDING', 1);
+    INSERT INTO leave_consumption (empid, leave_type_id, consumed_days, start_date, end_date, com_id, consum_year)
+    VALUES (10, 2, 2, '2099-10-01', '2099-10-02', 1, 2099);
+`);
+assert.throws(() => reverseConsumption(505, 1, 105), /-20838/);
+
 db.close();
-console.log('PASS: HRD leave type reclassification (LOV with live balance, default lookup, same-type no-op, paid->paid, paid->unpaid LWP, unpaid->paid, insufficient/missing allocation rollback, EC/unauthorized/manual-duplicate blocks, original-type audit preservation). Oracle PL/SQL execution remains unverified.');
+console.log('PASS: HRD leave type reclassification & HRD rejection (LOV with live balance, default lookup, paid->paid, paid->unpaid LWP, unpaid->paid, HRD reject reversing paid/unpaid/EC consumption and restoring balances, rollback, EC/unauthorized/manual-duplicate blocks, audit preservation). Oracle PL/SQL execution remains unverified.');

@@ -504,8 +504,35 @@ BEGIN
         EXCEPTION WHEN OTHERS THEN
             IF SQLCODE <> -20839 THEN RAISE; END IF;
         END;
+
+        -- 5. HRD rejects an already-recorded unpaid leave via hrd_reject_request
+        pkg_leave_approval.hrd_reject_request(l_leave, l_company, l_hrd, 'Post-record HRD reject');
+        assert_request(l_leave, 'R', 'F');
+        SELECT COUNT(*) INTO l_count FROM leave_consumption WHERE leave_id = l_leave;
+        assert_true(l_count = 0, 'Post-record HRD reject deletes linked consumption');
+        SELECT COUNT(*) INTO l_count FROM leave_app_history
+         WHERE leave_id = l_leave AND approver_level = 'LEAVE_RECORD' AND approval_status = 'REJECTED';
+        assert_true(l_count = 1, 'Post-record HRD reject marks LEAVE_RECORD REJECTED');
+
+        -- 6. HRD rejects a pending approved paid leave during take_action('REJECT')
+        l_leave := new_request(l_employee);
+        pkg_leave_approval.submit_request(l_leave, l_company, l_employee);
+        pkg_leave_approval.take_action(l_leave, l_company, l_rp, 'APPROVE', 'Recommend');
+        pkg_leave_approval.take_action(l_leave, l_company, l_final_actor, 'APPROVE', 'Final approve');
+        SELECT COUNT(*) INTO l_count FROM leave_consumption WHERE leave_id = l_leave;
+        assert_true(l_count = 1, 'Consumption posted on final approval before HRD reject');
+        pkg_leave_approval.take_action(l_leave, l_company, l_hrd, 'REJECT', 'HRD rejects policy violation');
+        assert_request(l_leave, 'R', 'F');
+        SELECT COUNT(*) INTO l_count FROM leave_consumption WHERE leave_id = l_leave;
+        assert_true(l_count = 0, 'HRD REJECT reverses/deletes linked consumption');
+        SELECT COUNT(*) INTO l_count FROM v_leave_year_balance
+         WHERE empid = l_employee AND leave_type_id = l_type AND leave_year = 2099
+           AND balance_days = l_bal_old_before;
+        assert_true(l_count = 1, 'HRD REJECT restores original paid leave balance');
+        expect_action_error(l_leave, l_company, l_hrd, 'RECORD', -20817);
+        expect_action_error(l_leave, l_company, l_hrd, 'REJECT', -20817);
         ROLLBACK TO hrd_reclassify_case;
-        DBMS_OUTPUT.PUT_LINE('PASS HRD leave type reclassification (paid -> paid, rollback, unpaid/LWP, post-record).');
+        DBMS_OUTPUT.PUT_LINE('PASS HRD leave type reclassification & HRD rejection (paid, unpaid/LWP, post-record, balance restore).');
     END IF;
 
     ROLLBACK TO approval_test_start;

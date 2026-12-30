@@ -259,10 +259,10 @@ enabled for names and remarks. For exact settings, see
 [PAGE_422_SETUP_BN.md](PAGE_422_SETUP_BN.md).
 
 Create a Submit button named `SUBMIT_ACTION` for the selected approval action,
-and a separate `RECORD` button for HRD. Database Action = None for both. Replace the old
+and separate `RECORD` and `HRD_REJECT` buttons for HRD. Database Action = None for all. Replace the old
 "Update the next" process with `P_422 Update the next.sql`. Run it After Submit
 with a PL/SQL Expression server-side condition:
-`apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD')`. Exclude both
+`apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD', 'HRD_REJECT')`. Exclude all three
 from normal form DML, and remove other direct status/history update processes.
 Use one action process so each submit acts once. Let errors reach APEX; do not
 use `WHEN OTHERS THEN NULL` or commit before an action succeeds.
@@ -304,9 +304,15 @@ SELECT a.* FROM v_leave_approval a
 ```
 
 For the button condition add the selected leave ID and omit ORDER BY. Only
-show RECORD in this inbox. Recording changes HRD history to `RECORDED` with
-date, employee, and remarks; the request remains approved. For HRD's completed
-register use the same query with `approval_status = 'RECORDED'`.
+show `RECORD` and `HRD_REJECT` in this inbox. Recording changes HRD history to
+`RECORDED` with date, employee, and remarks; the request remains approved.
+Rejecting by HRD (`HRD_REJECT` -> `take_action(..., p_action => 'REJECT')`, or
+post-record via `hrd_reject_request`) works for **any leave type** (paid, unpaid/LWP,
+EC, etc.), reverses/deletes the linked `LEAVE_CONSUMPTION` row via
+`REVERSE_LEAVE_CONSUMPTION` (restoring live balance immediately), marks
+`LEAVE_RECORD` as `REJECTED` (preserving earlier RP/final approval audit history),
+and sets `LEAVE_REQUEST` to `R`/`F`. For HRD's completed register use the same
+query with `approval_status IN ('RECORDED', 'REJECTED')` (or `'RECORDED'`).
 
 `LEAVE_RECORD` is a role/history step, not a new table. Final approval now posts
 `LEAVE_CONSUMPTION` once, linked by LEAVE_ID; HRD records later without another

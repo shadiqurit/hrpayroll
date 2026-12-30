@@ -7,9 +7,10 @@
 --   Source = P_422 HRD leave type default.sql; LOV = P_422 HRD leave type LOV.sql.
 --   Do not map P422_LEAVE_TYPE to Form DML; the package updates LEAVE_REQUEST
 --   and LEAVE_CONSUMPTION atomically when HRD changes the leave type during RECORD.
--- Submit buttons: SUBMIT_ACTION (selected approval action), RECORD (HRD only).
+-- Submit buttons: SUBMIT_ACTION (selected approval action),
+--   RECORD (HRD record / optional type change), HRD_REJECT (HRD reject any leave type).
 -- After Submit, server-side condition type PL/SQL Expression:
--- apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD')
+-- apex_application.g_request IN ('SUBMIT_ACTION', 'RECORD', 'HRD_REJECT')
 -- Exclude these requests from normal form DML.
 -- USER_ID is the protected, server-established numeric EMPLOYEES.ID.
 -- G_EMP_ID is a character employee/IPI code, not an approver/actor ID.
@@ -22,6 +23,8 @@
 -- HRD RECORD completes the audit step after the final decision and, if HRD
 -- selects a different leave type, atomically reclassifies LEAVE_CONSUMPTION
 -- (restoring the old type's balance and validating/debiting the new type).
+-- HRD_REJECT rejects the approved leave of any type, reverses/deletes the
+-- posted LEAVE_CONSUMPTION row (restoring live balance), and sets status R/F.
 DECLARE
     l_action VARCHAR2(20);
 BEGIN
@@ -33,8 +36,10 @@ BEGIN
         l_action := UPPER(TRIM(:P422_APPROVAL_STATUS));
     ELSIF apex_application.g_request = 'RECORD' THEN
         l_action := 'RECORD';
+    ELSIF apex_application.g_request = 'HRD_REJECT' THEN
+        l_action := 'REJECT';
     ELSE
-        RAISE_APPLICATION_ERROR(-20810, 'Use SUBMIT_ACTION or RECORD.');
+        RAISE_APPLICATION_ERROR(-20810, 'Use SUBMIT_ACTION, RECORD, or HRD_REJECT.');
     END IF;
     HRMS.pkg_leave_approval.take_action(
         p_leave_id   => :P422_LEAVE_ID,

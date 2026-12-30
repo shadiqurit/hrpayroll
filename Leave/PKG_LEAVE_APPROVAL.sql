@@ -19,6 +19,9 @@ CREATE OR REPLACE PACKAGE HRMS.pkg_leave_approval AUTHID DEFINER AS
     PROCEDURE change_leave_type(
         p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
         p_new_leave_type VARCHAR2, p_comments VARCHAR2 DEFAULT NULL);
+    PROCEDURE hrd_reject_request(
+        p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
+        p_comments VARCHAR2 DEFAULT NULL);
 END pkg_leave_approval;
 /
 
@@ -269,21 +272,27 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         l_record_waiting NUMBER;
         l_record_pending NUMBER;
         l_record_done NUMBER;
+        l_record_rejected NUMBER;
         l_record_cancelled NUMBER;
+        l_hrd_rejected_cnt NUMBER := 0;
         l_valid BOOLEAN := FALSE;
     BEGIN
         SELECT * INTO l_request FROM leave_request WHERE leave_id = p_leave_id;
-        IF l_request.leave_status = 'A' AND l_request.request_status = 'A' THEN
-            -- Already-approved requests (e.g. awaiting HRD RECORD after a policy
-            -- update) verify the active HRD step and valid statuses without rejecting
-            -- historical cancelled alternatives from a previous route policy.
+        SELECT COUNT(*) INTO l_hrd_rejected_cnt FROM leave_app_history
+         WHERE leave_id = p_leave_id AND approver_level = 'LEAVE_RECORD'
+           AND approval_status = 'REJECTED';
+        IF (l_request.leave_status = 'A' AND l_request.request_status = 'A')
+           OR (l_request.leave_status = 'R' AND l_request.request_status = 'F' AND l_hrd_rejected_cnt > 0) THEN
+            -- Already-approved requests (awaiting HRD RECORD/REJECT, or rejected
+            -- by HRD after final approval) verify the active HRD step and valid
+            -- statuses without rejecting historical cancelled alternatives.
             l_hrd := role_employee(p_company_id, 'LEAVE_RECORD');
             check_actor(l_hrd);
             SELECT COUNT(*) INTO l_count FROM leave_app_history
              WHERE leave_id = p_leave_id AND com_id = p_company_id
                AND approver_level = 'LEAVE_RECORD'
                AND approver_id = l_hrd
-               AND approval_status IN ('PENDING', 'RECORDED');
+               AND approval_status IN ('PENDING', 'RECORDED', 'REJECTED');
             IF l_count <> 1 THEN
                 RAISE_APPLICATION_ERROR(-20820, 'Saved HRD record step is missing, duplicated, or assignment changed; administrator review required.');
             END IF;
@@ -331,11 +340,12 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
                COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'WAITING' THEN 1 END),
                COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'PENDING' THEN 1 END),
                COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'RECORDED' THEN 1 END),
+               COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'REJECTED' THEN 1 END),
                COUNT(CASE WHEN approver_level = 'LEAVE_RECORD' AND approval_status = 'CANCELLED' THEN 1 END)
           INTO l_rp, l_rp_pending, l_rp_approved, l_rp_rejected,
                l_finals, l_final_waiting, l_final_pending, l_final_approved,
                l_final_rejected, l_final_cancelled,
-               l_record_waiting, l_record_pending, l_record_done, l_record_cancelled
+               l_record_waiting, l_record_pending, l_record_done, l_record_rejected, l_record_cancelled
           FROM leave_app_history WHERE leave_id = p_leave_id;
         IF l_request.leave_status = 'F' AND l_request.request_status = 'F' THEN
             l_valid := l_record_waiting = 1 AND
@@ -346,10 +356,12 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
                 AND l_final_cancelled = l_finals - 1
                 AND l_record_pending + l_record_done = 1;
         ELSIF l_request.leave_status = 'R' AND l_request.request_status = 'F' THEN
-            l_valid := l_record_cancelled = 1 AND
+            l_valid := (l_record_cancelled = 1 AND
                 ((l_rp_rejected = 1 AND l_final_cancelled = l_finals)
                  OR (l_rp = l_rp_approved AND l_final_rejected = 1
-                     AND l_final_cancelled = l_finals - 1));
+                     AND l_final_cancelled = l_finals - 1)))
+                OR (l_record_rejected = 1 AND l_rp = l_rp_approved
+                    AND l_final_approved = 1 AND l_final_cancelled = l_finals - 1);
         END IF;
         IF NOT l_valid THEN
             RAISE_APPLICATION_ERROR(-20820, 'Approval groups or request statuses are inconsistent; administrator review required.');
@@ -472,6 +484,12 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
                     END IF;
                 END IF;
             END IF;
+        ELSIF l_action = 'REJECT' AND l_step.approver_level = 'LEAVE_RECORD' THEN
+            IF NVL(l_request.leave_status, '#') <> 'A'
+               OR NVL(l_request.request_status, '#') <> 'A' THEN
+                RAISE_APPLICATION_ERROR(-20813, 'HRD can reject only after a final HOD, Plant Head, or MD approval.');
+            END IF;
+            HRMS.reverse_leave_consumption(p_leave_id, l_company, p_actor_id);
         ELSE
             IF l_step.approver_level = 'LEAVE_RECORD'
                OR NVL(l_request.leave_status, '#') <> 'F'
@@ -604,6 +622,60 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
             RAISE_APPLICATION_ERROR(-20818, 'Duplicate HRD record assignments require administrator review.');
         WHEN OTHERS THEN
             ROLLBACK TO leave_change_type_start;
+            RAISE;
+    END;
+
+    PROCEDURE hrd_reject_request(
+        p_leave_id NUMBER, p_company_id NUMBER, p_actor_id NUMBER,
+        p_comments VARCHAR2 DEFAULT NULL) IS
+        l_request leave_request%ROWTYPE;
+        l_step leave_app_history%ROWTYPE;
+        l_company NUMBER;
+        l_note VARCHAR2(400);
+    BEGIN
+        SAVEPOINT leave_hrd_reject_start;
+        check_actor(p_actor_id);
+        IF LENGTHB(p_comments) > 300 THEN
+            RAISE_APPLICATION_ERROR(-20811, 'Comments must fit within 300 bytes.');
+        END IF;
+        SELECT * INTO l_request FROM leave_request WHERE leave_id = p_leave_id FOR UPDATE;
+        SELECT com_id INTO l_company FROM employees WHERE id = l_request.empid;
+        IF p_company_id IS NULL OR l_company IS NULL OR l_company <> p_company_id THEN
+            RAISE_APPLICATION_ERROR(-20805, 'Request does not belong to the selected company.');
+        END IF;
+        IF NVL(l_request.leave_status, '#') <> 'A' OR NVL(l_request.request_status, '#') <> 'A' THEN
+            RAISE_APPLICATION_ERROR(-20813, 'HRD can reject only a final-approved request.');
+        END IF;
+        check_history(p_leave_id, p_company_id);
+        SELECT * INTO l_step FROM leave_app_history
+         WHERE leave_id = p_leave_id AND com_id = p_company_id
+           AND approver_level = 'LEAVE_RECORD' AND approver_id = p_actor_id
+           AND approval_status IN ('PENDING', 'RECORDED') FOR UPDATE;
+        HRMS.reverse_leave_consumption(p_leave_id, l_company, p_actor_id);
+        l_note := p_comments;
+        UPDATE leave_app_history
+           SET approval_status = 'REJECTED',
+               approval_date = SYSDATE,
+               comments = l_note,
+               upd_date = SYSDATE,
+               upd_by = p_actor_id
+         WHERE id = l_step.id;
+        UPDATE leave_request
+           SET leave_status = 'R',
+               request_status = 'F',
+               upd_date = SYSDATE,
+               upd_by = p_actor_id
+         WHERE leave_id = p_leave_id;
+        check_history(p_leave_id, l_company);
+    EXCEPTION
+        WHEN NO_DATA_FOUND THEN
+            ROLLBACK TO leave_hrd_reject_start;
+            RAISE_APPLICATION_ERROR(-20839, 'Only the assigned HRD recorder can reject this approved leave.');
+        WHEN TOO_MANY_ROWS THEN
+            ROLLBACK TO leave_hrd_reject_start;
+            RAISE_APPLICATION_ERROR(-20818, 'Duplicate HRD record assignments require administrator review.');
+        WHEN OTHERS THEN
+            ROLLBACK TO leave_hrd_reject_start;
             RAISE;
     END;
 END pkg_leave_approval;
