@@ -56,6 +56,9 @@ window.HRReportDashboard = (function () {
     var activePreviewUrl = '';
     var previewSeq = 0;
     var previewFallbackTried = false;
+    var filterReqSeq = 0;
+    var allDepts    = [];
+    var allEmps     = [];
     var empCache    = [];
 
     var elSD   = document.getElementById('rdSingleDate');
@@ -69,6 +72,7 @@ window.HRReportDashboard = (function () {
     var elEmp  = document.getElementById('rdEmployee');
     var elEmpF = document.getElementById('rdEmpFilter');
     var elCat  = document.getElementById('rdCategory');
+    var defaultYM = elYM ? elYM.value : '';
 
     var modal       = document.getElementById('rdModal');
     var modalTitle  = document.getElementById('rdModalTitle');
@@ -76,14 +80,35 @@ window.HRReportDashboard = (function () {
     var modalFrame  = document.getElementById('rdModalFrame');
     var modalLoader = document.getElementById('rdModalLoader');
 
-    function snapshotEmployees() {
-      empCache = [];
-      if (!elEmp) return;
-      for (var i = 1; i < elEmp.options.length; i++) {
-        empCache.push({ id: elEmp.options[i].value, name: elEmp.options[i].text });
+    function snapshotInitialLists() {
+      allDepts = [];
+      if (elDept) {
+        for (var i = 1; i < elDept.options.length; i++) {
+          allDepts.push({ id: elDept.options[i].value, name: elDept.options[i].text });
+        }
+      }
+      allEmps = [];
+      if (elEmp) {
+        for (var j = 1; j < elEmp.options.length; j++) {
+          allEmps.push({ id: elEmp.options[j].value, name: elEmp.options[j].text });
+        }
+      }
+      empCache = allEmps.slice();
+    }
+    snapshotInitialLists();
+
+    function renderDepartments(list, keepVal) {
+      if (!elDept) return;
+      var current = keepVal !== undefined ? keepVal : elDept.value;
+      elDept.innerHTML = '<option value="">All Departments</option>';
+      for (var i = 0; i < list.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = list[i].id;
+        opt.textContent = list[i].name;
+        if (String(list[i].id) === String(current)) opt.selected = true;
+        elDept.appendChild(opt);
       }
     }
-    snapshotEmployees();
 
     function renderEmployees(filterText, keepVal) {
       if (!elEmp) return;
@@ -101,6 +126,25 @@ window.HRReportDashboard = (function () {
       }
     }
 
+    function resetFiltersToDefault() {
+      filterReqSeq++;
+      if (elSD)   elSD.value   = formatIsoDate(new Date());
+      if (elYM)   elYM.value   = defaultYM;
+      if (elFD)   elFD.value   = '';
+      if (elTD)   elTD.value   = '';
+      if (elFY)   elFY.value   = '';
+      if (elTY)   elTY.value   = '';
+      if (elLoc)  elLoc.value  = '';
+      if (elDept) elDept.value = '';
+      if (elEmpF) elEmpF.value = '';
+      if (elEmp)  elEmp.value  = '';
+      if (elCat)  elCat.value  = '';
+      renderDepartments(allDepts, '');
+      empCache = allEmps.slice();
+      renderEmployees('', '');
+      showError('');
+    }
+
     function showError(msg) {
       if (!errorBox) return;
       if (!msg) {
@@ -114,10 +158,15 @@ window.HRReportDashboard = (function () {
 
     function selectCard(card) {
       if (!card) return;
+      var changedReport = (selCard !== null && selCard !== card);
       cards.forEach(function (c) { c.classList.remove('is-selected'); });
       card.classList.add('is-selected');
       selCard = card;
-      showError('');
+      if (changedReport) {
+        resetFiltersToDefault();
+      } else {
+        showError('');
+      }
 
       document.getElementById('rdPanelCat').textContent =
         (card.dataset.catLabel || card.dataset.cat || 'REPORT') + (card.dataset.pageNo ? ' • PAGE ' + card.dataset.pageNo : '');
@@ -181,7 +230,7 @@ window.HRReportDashboard = (function () {
       if (selCard.dataset.useDr === 'R' && (!elFD.value || !elTD.value)) {
         showError('Please select both From Date and To Date.'); elFD.focus(); return false;
       }
-      if (elFD.value && elTD.value && elTD.value < elFD.value) {
+      if (selCard.dataset.useDr !== 'N' && elFD.value && elTD.value && elTD.value < elFD.value) {
         showError('To Date cannot be earlier than From Date.'); elTD.focus(); return false;
       }
       if (selCard.dataset.useYr === 'R' && (!elFY.value || !elTY.value)) {
@@ -299,18 +348,27 @@ window.HRReportDashboard = (function () {
       if (btnP) btnP.disabled = true;
       if (btnN) btnN.disabled = true;
 
+      var useSD   = selCard.dataset.useSd   && selCard.dataset.useSd   !== 'N';
+      var useDR   = selCard.dataset.useDr   && selCard.dataset.useDr   !== 'N';
+      var useYM   = selCard.dataset.useYm   && selCard.dataset.useYm   !== 'N';
+      var useYR   = selCard.dataset.useYr   && selCard.dataset.useYr   !== 'N';
+      var useLoc  = selCard.dataset.useLoc  && selCard.dataset.useLoc  !== 'N';
+      var useDept = selCard.dataset.useDept && selCard.dataset.useDept !== 'N';
+      var useEmp  = selCard.dataset.useEmp  && selCard.dataset.useEmp  !== 'N';
+      var useCat  = selCard.dataset.useCat  && selCard.dataset.useCat  !== 'N';
+
       apex.server.process('RUN_REPORT', {
         x01: selCard.dataset.id,
-        x02: isoToOracleDate(elFD ? elFD.value : ''),
-        x03: isoToOracleDate(elTD ? elTD.value : ''),
-        x04: elYM   ? elYM.value   : '',
-        x05: elFY   ? elFY.value   : '',
-        x06: elTY   ? elTY.value   : '',
-        x07: elLoc  ? elLoc.value  : '',
-        x08: elDept ? elDept.value : '',
-        x09: elEmp  ? elEmp.value  : '',
-        x10: elCat  ? elCat.value  : '',
-        f01: [ isoToOracleDate(elSD ? elSD.value : '') ]
+        x02: useDR   ? isoToOracleDate(elFD ? elFD.value : '') : '',
+        x03: useDR   ? isoToOracleDate(elTD ? elTD.value : '') : '',
+        x04: useYM   && elYM   ? elYM.value   : '',
+        x05: useYR   && elFY   ? elFY.value   : '',
+        x06: useYR   && elTY   ? elTY.value   : '',
+        x07: useLoc  && elLoc  ? elLoc.value  : '',
+        x08: useDept && elDept ? elDept.value : '',
+        x09: useEmp  && elEmp  ? elEmp.value  : '',
+        x10: useCat  && elCat  ? elCat.value  : '',
+        f01: [ useSD ? isoToOracleDate(elSD ? elSD.value : '') : '' ]
       }, {
         dataType: 'json',
         success: function (res) {
@@ -347,23 +405,29 @@ window.HRReportDashboard = (function () {
     }
 
     function refreshCascadingFilters(changedSource) {
+      var reqSeq = ++filterReqSeq;
+      var locVal  = elLoc  ? elLoc.value  : '';
+      var deptVal = (changedSource === 'LOC') ? '' : (elDept ? elDept.value : '');
+
+      if (changedSource === 'LOC' && elDept) {
+        elDept.value = '';
+      }
+      if (!locVal && !deptVal) {
+        renderDepartments(allDepts, '');
+        empCache = allEmps.slice();
+        renderEmployees(elEmpF ? elEmpF.value : '', elEmp ? elEmp.value : '');
+        return;
+      }
+
       apex.server.process('GET_FILTER_OPTIONS', {
-        x01: elLoc ? elLoc.value : '',
-        x02: (changedSource === 'LOC') ? '' : (elDept ? elDept.value : '')
+        x01: locVal,
+        x02: deptVal
       }, {
         dataType: 'json',
         success: function (res) {
-          if (!res || !res.ok) return;
+          if (reqSeq !== filterReqSeq || !res || !res.ok) return;
           if (changedSource === 'LOC' && elDept && Array.isArray(res.departments)) {
-            var prevDept = elDept.value;
-            elDept.innerHTML = '<option value="">All Departments</option>';
-            res.departments.forEach(function (d) {
-              var opt = document.createElement('option');
-              opt.value = d.id;
-              opt.textContent = d.name;
-              if (String(d.id) === String(prevDept)) opt.selected = true;
-              elDept.appendChild(opt);
-            });
+            renderDepartments(res.departments, '');
           }
           if (Array.isArray(res.employees)) {
             empCache = res.employees;
@@ -513,20 +577,7 @@ window.HRReportDashboard = (function () {
     if (btnPreview) btnPreview.addEventListener('click', function () { launchReport('PREVIEW'); });
     if (btnNewTab)  btnNewTab.addEventListener('click',  function () { launchReport('NEW_TAB'); });
     if (btnReset) {
-      btnReset.addEventListener('click', function () {
-        if (elSD)   elSD.value = formatIsoDate(new Date());
-        if (elFD)   elFD.value = '';
-        if (elTD)   elTD.value = '';
-        if (elFY)   elFY.value = '';
-        if (elTY)   elTY.value = '';
-        if (elLoc)  elLoc.value = '';
-        if (elDept) elDept.value = '';
-        if (elEmpF) elEmpF.value = '';
-        if (elEmp)  elEmp.value = '';
-        if (elCat)  elCat.value = '';
-        refreshCascadingFilters('LOC');
-        showError('');
-      });
+      btnReset.addEventListener('click', resetFiltersToDefault);
     }
 
     // Modal controls

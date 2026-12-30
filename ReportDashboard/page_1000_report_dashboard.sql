@@ -1,5 +1,5 @@
 -- ============================================================================
--- Oracle APEX Page 1000 - Modern Report Calling Dashboard
+-- Oracle APEX Page 1000 - Modern Report Dashboard
 -- Region Type : PL/SQL Dynamic Content (HTML markup only; < 20 KB)
 -- Title       : Report Center
 -- Template    : Blank with Attributes (recommended for edge-to-edge layout)
@@ -129,7 +129,7 @@ BEGIN
         p('<div class="rd-empty-box">');
         p('  <span class="fa fa-lock" aria-hidden="true"></span>');
         p('  <h3>Report Dashboard Access Restricted</h3>');
-        p('  <p>You do not currently have permission to view the Report Calling Dashboard.</p>');
+        p('  <p>You do not currently have permission to view the Report Dashboard.</p>');
         p('  <p style="font-size:12px;">User: <strong>' || h(l_emp_name) || '</strong> (' || h(l_grp_name) || ') &bull; Status: <code>' || h(l_dash_reason) || '</code></p>');
         p('  <p style="font-size:12px;">Please contact your HR / IT Administrator to request User Group or Employee-wise report permissions.</p>');
         p('</div></div>');
@@ -188,7 +188,7 @@ BEGIN
     --------------------------------------------------------------------------
     p('<div class="rd-hero">');
     p('  <div>');
-    p('    <h1 class="rd-hero-title"><span class="fa fa-bar-chart" aria-hidden="true"></span> Report Calling Dashboard</h1>');
+    p('    <h1 class="rd-hero-title"><span class="fa fa-bar-chart" aria-hidden="true"></span> Report Dashboard</h1>');
     p('    <div class="rd-hero-meta">');
     p('      <span class="rd-hero-chip"><span class="fa fa-building-o"></span> ' || h(l_com_name) || '</span>');
     p('      <span class="rd-hero-chip"><span class="fa fa-user-o"></span> ' || h(l_emp_name) || CASE WHEN l_emp_code IS NOT NULL THEN ' (' || h(l_emp_code) || ')' END || '</span>');
