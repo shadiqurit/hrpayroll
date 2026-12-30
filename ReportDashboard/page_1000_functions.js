@@ -63,6 +63,7 @@ window.HRReportDashboard = (function () {
 
     var elSD   = document.getElementById('rdSingleDate');
     var elYM   = document.getElementById('rdYearMonth');
+    var elY    = document.getElementById('rdYear');
     var elFD   = document.getElementById('rdFromDate');
     var elTD   = document.getElementById('rdToDate');
     var elFY   = document.getElementById('rdFromYear');
@@ -73,6 +74,7 @@ window.HRReportDashboard = (function () {
     var elEmpF = document.getElementById('rdEmpFilter');
     var elCat  = document.getElementById('rdCategory');
     var defaultYM = elYM ? elYM.value : '';
+    var defaultY  = elY  ? elY.value  : '';
 
     var modal       = document.getElementById('rdModal');
     var modalTitle  = document.getElementById('rdModalTitle');
@@ -130,6 +132,7 @@ window.HRReportDashboard = (function () {
       filterReqSeq++;
       if (elSD)   elSD.value   = formatIsoDate(new Date());
       if (elYM)   elYM.value   = defaultYM;
+      if (elY)    elY.value    = defaultY;
       if (elFD)   elFD.value   = '';
       if (elTD)   elTD.value   = '';
       if (elFY)   elFY.value   = '';
@@ -175,6 +178,7 @@ window.HRReportDashboard = (function () {
 
       var uSD   = card.dataset.useSd   || 'N';
       var uYM   = card.dataset.useYm   || 'N';
+      var uY    = card.dataset.useY    || 'N';
       var uDR   = card.dataset.useDr   || 'N';
       var uYR   = card.dataset.useYr   || 'N';
       var uLoc  = card.dataset.useLoc  || 'N';
@@ -184,6 +188,7 @@ window.HRReportDashboard = (function () {
 
       setFieldMode('rdFieldSD',   'rdReqSD',   uSD);
       setFieldMode('rdFieldYM',   'rdReqYM',   uYM);
+      setFieldMode('rdFieldY',    'rdReqY',    uY);
       setFieldMode('rdFieldDR',   'rdReqFD',   uDR);
       setFieldMode('rdFieldDR',   'rdReqTD',   uDR);
       setFieldMode('rdFieldYR',   'rdReqFY',   uYR);
@@ -193,7 +198,7 @@ window.HRReportDashboard = (function () {
       setFieldMode('rdFieldEmp',  'rdReqEmp',  uEmp);
       setFieldMode('rdFieldCat',  'rdReqCat',  uCat);
 
-      var anyVisible = (uSD !== 'N' || uYM !== 'N' || uDR !== 'N' || uYR !== 'N' || uLoc !== 'N' || uDept !== 'N' || uEmp !== 'N' || uCat !== 'N');
+      var anyVisible = (uSD !== 'N' || uYM !== 'N' || uY !== 'N' || uDR !== 'N' || uYR !== 'N' || uLoc !== 'N' || uDept !== 'N' || uEmp !== 'N' || uCat !== 'N');
       document.getElementById('rdNoParams').style.display = anyVisible ? 'none' : 'block';
     }
 
@@ -226,6 +231,9 @@ window.HRReportDashboard = (function () {
       }
       if (selCard.dataset.useYm === 'R' && !elYM.value) {
         showError('Please select a Year Month.'); elYM.focus(); return false;
+      }
+      if (selCard.dataset.useY === 'R' && (!elY || !elY.value)) {
+        showError('Please select a Year.'); if (elY) elY.focus(); return false;
       }
       if (selCard.dataset.useDr === 'R' && (!elFD.value || !elTD.value)) {
         showError('Please select both From Date and To Date.'); elFD.focus(); return false;
@@ -351,6 +359,7 @@ window.HRReportDashboard = (function () {
       var useSD   = selCard.dataset.useSd   && selCard.dataset.useSd   !== 'N';
       var useDR   = selCard.dataset.useDr   && selCard.dataset.useDr   !== 'N';
       var useYM   = selCard.dataset.useYm   && selCard.dataset.useYm   !== 'N';
+      var useY    = selCard.dataset.useY    && selCard.dataset.useY    !== 'N';
       var useYR   = selCard.dataset.useYr   && selCard.dataset.useYr   !== 'N';
       var useLoc  = selCard.dataset.useLoc  && selCard.dataset.useLoc  !== 'N';
       var useDept = selCard.dataset.useDept && selCard.dataset.useDept !== 'N';
@@ -368,7 +377,10 @@ window.HRReportDashboard = (function () {
         x08: useDept && elDept ? elDept.value : '',
         x09: useEmp  && elEmp  ? elEmp.value  : '',
         x10: useCat  && elCat  ? elCat.value  : '',
-        f01: [ useSD ? isoToOracleDate(elSD ? elSD.value : '') : '' ]
+        f01: [
+          useSD ? isoToOracleDate(elSD ? elSD.value : '') : '',
+          useY && elY ? elY.value : ''
+        ]
       }, {
         dataType: 'json',
         success: function (res) {

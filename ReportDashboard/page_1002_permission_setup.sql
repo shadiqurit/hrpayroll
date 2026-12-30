@@ -1,5 +1,12 @@
 -- ============================================================================
--- Oracle APEX Page 1002 - Report & Dashboard Permission Manager (Admin Page)
+-- [LEGACY / NOT NEEDED] — Superseded by Modern PL/SQL Dynamic Content Page 1002
+-- Do NOT use this file for modern Report Dashboard setups.
+-- Use instead:
+--   - Page 1002: page_1002_permission_manager.sql (+ inline.css, functions.js,
+--                on_load.js, ajax_callbacks.sql)
+--   - Guide    : PAGE_1002_SETUP.md
+-- ============================================================================
+-- Oracle APEX Page 1002 - Legacy Tabbed Permission Manager Setup (Archived)
 -- Authorization Scheme: IS_REPORT_ADMIN (pkg_report_dashboard.is_report_admin_bool(:USER_ID))
 -- Recommended Layout: Region Display Selector (4 Tabs)
 --   Tab 1: User Group Permissions (Bulk Assign + Copy Group)

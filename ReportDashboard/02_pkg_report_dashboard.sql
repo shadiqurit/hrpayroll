@@ -94,6 +94,7 @@ CREATE OR REPLACE PACKAGE PKG_REPORT_DASHBOARD AS
         p_from_date    IN VARCHAR2 DEFAULT NULL,
         p_to_date      IN VARCHAR2 DEFAULT NULL,
         p_year_month   IN VARCHAR2 DEFAULT NULL,
+        p_year         IN VARCHAR2 DEFAULT NULL,
         p_from_year    IN VARCHAR2 DEFAULT NULL,
         p_to_year      IN VARCHAR2 DEFAULT NULL,
         p_location     IN VARCHAR2 DEFAULT NULL,
@@ -645,6 +646,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
         p_from_date    IN VARCHAR2 DEFAULT NULL,
         p_to_date      IN VARCHAR2 DEFAULT NULL,
         p_year_month   IN VARCHAR2 DEFAULT NULL,
+        p_year         IN VARCHAR2 DEFAULT NULL,
         p_from_year    IN VARCHAR2 DEFAULT NULL,
         p_to_year      IN VARCHAR2 DEFAULT NULL,
         p_location     IN VARCHAR2 DEFAULT NULL,
@@ -677,6 +679,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
         IF l_rep.use_year_month = 'R' AND TRIM(p_year_month) IS NULL THEN
             RAISE_APPLICATION_ERROR(-20400, 'Year Month is required for "' || l_rep.report_name || '".');
         END IF;
+        IF l_rep.use_year = 'R' AND TRIM(p_year) IS NULL THEN
+            RAISE_APPLICATION_ERROR(-20400, 'Year is required for "' || l_rep.report_name || '".');
+        END IF;
         IF l_rep.use_year_range = 'R' AND (TRIM(p_from_year) IS NULL OR TRIM(p_to_year) IS NULL) THEN
             RAISE_APPLICATION_ERROR(-20400, 'From Year and To Year are required for "' || l_rep.report_name || '".');
         END IF;
@@ -708,6 +713,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             END IF;
             IF l_rep.use_year_month <> 'N' THEN
                 append_item_pair(l_items, l_vals, l_rep.item_year_month, p_year_month);
+            END IF;
+            IF l_rep.use_year <> 'N' THEN
+                append_item_pair(l_items, l_vals, l_rep.item_year, p_year);
             END IF;
             IF l_rep.use_year_range <> 'N' THEN
                 append_item_pair(l_items, l_vals, l_rep.item_from_year, p_from_year);
@@ -746,6 +754,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             l_url := REPLACE(l_url, '{FROM_DATE}',   UTL_URL.ESCAPE(NVL(TRIM(p_from_date),   ''), TRUE));
             l_url := REPLACE(l_url, '{TO_DATE}',    UTL_URL.ESCAPE(NVL(TRIM(p_to_date),    ''), TRUE));
             l_url := REPLACE(l_url, '{YEAR_MONTH}', UTL_URL.ESCAPE(NVL(TRIM(p_year_month), ''), TRUE));
+            l_url := REPLACE(l_url, '{YEAR}',       UTL_URL.ESCAPE(NVL(TRIM(p_year),       ''), TRUE));
             l_url := REPLACE(l_url, '{FROM_YEAR}',  UTL_URL.ESCAPE(NVL(TRIM(p_from_year),  ''), TRUE));
             l_url := REPLACE(l_url, '{TO_YEAR}',    UTL_URL.ESCAPE(NVL(TRIM(p_to_year),    ''), TRUE));
             l_url := REPLACE(l_url, '{LOCATION}',   UTL_URL.ESCAPE(NVL(TRIM(p_location),   ''), TRUE));
@@ -830,6 +839,10 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
                                             WHEN APEX_APPLICATION.G_F01.COUNT >= 1
                                             THEN TRIM(APEX_APPLICATION.G_F01(1))
                                         END;
+        l_year         VARCHAR2(10)  := CASE
+                                            WHEN APEX_APPLICATION.G_F01.COUNT >= 2
+                                            THEN TRIM(APEX_APPLICATION.G_F01(2))
+                                        END;
         l_rep          v_report_catalog%ROWTYPE;
         l_preview_url  VARCHAR2(4000);
         l_full_url     VARCHAR2(4000);
@@ -858,6 +871,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             p_from_date   => l_from_date,
             p_to_date     => l_to_date,
             p_year_month  => l_year_month,
+            p_year        => l_year,
             p_from_year   => l_from_year,
             p_to_year     => l_to_year,
             p_location    => l_location,
@@ -875,6 +889,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             p_from_date   => l_from_date,
             p_to_date     => l_to_date,
             p_year_month  => l_year_month,
+            p_year        => l_year,
             p_from_year   => l_from_year,
             p_to_year     => l_to_year,
             p_location    => l_location,
@@ -886,6 +901,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
 
         add_sum('Date',     l_single_date);
         add_sum('Month',    l_year_month);
+        add_sum('Year',     l_year);
         add_sum('From',     l_from_date);
         add_sum('To',       l_to_date);
         add_sum('FromYr',   l_from_year);
@@ -1238,6 +1254,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
         l_use_ym          VARCHAR2(1);
         l_use_dr          VARCHAR2(1);
         l_use_yr          VARCHAR2(1);
+        l_use_y           VARCHAR2(1);
         l_use_loc         VARCHAR2(1);
         l_use_dept        VARCHAR2(1);
         l_use_emp         VARCHAR2(1);
@@ -1245,6 +1262,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
 
         l_item_sd         VARCHAR2(60);
         l_item_ym         VARCHAR2(60);
+        l_item_y          VARCHAR2(60);
         l_item_fd         VARCHAR2(60);
         l_item_td         VARCHAR2(60);
         l_item_fy         VARCHAR2(60);
@@ -1309,6 +1327,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
 
         l_use_sd   := norm_use(APEX_JSON.GET_VARCHAR2('useSingleDate'));
         l_use_ym   := norm_use(APEX_JSON.GET_VARCHAR2('useYearMonth'));
+        l_use_y    := norm_use(APEX_JSON.GET_VARCHAR2('useYear'));
         l_use_dr   := norm_use(APEX_JSON.GET_VARCHAR2('useDateRange'));
         l_use_yr   := norm_use(APEX_JSON.GET_VARCHAR2('useYearRange'));
         l_use_loc  := norm_use(APEX_JSON.GET_VARCHAR2('useLocation'));
@@ -1318,6 +1337,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
 
         l_item_sd   := norm_item(APEX_JSON.GET_VARCHAR2('itemSingleDate'));
         l_item_ym   := norm_item(APEX_JSON.GET_VARCHAR2('itemYearMonth'));
+        l_item_y    := norm_item(APEX_JSON.GET_VARCHAR2('itemYear'));
         l_item_fd   := norm_item(APEX_JSON.GET_VARCHAR2('itemFromDate'));
         l_item_td   := norm_item(APEX_JSON.GET_VARCHAR2('itemToDate'));
         l_item_fy   := norm_item(APEX_JSON.GET_VARCHAR2('itemFromYear'));
@@ -1353,6 +1373,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             IF l_use_ym <> 'N' AND l_item_ym IS NULL THEN
                 RAISE_APPLICATION_ERROR(-20400, 'Target Item Name for Year Month is required (e.g. P' || l_page_no || '_YEAR_MONTH).');
             END IF;
+            IF l_use_y <> 'N' AND l_item_y IS NULL THEN
+                RAISE_APPLICATION_ERROR(-20400, 'Target Item Name for Year is required (e.g. P' || l_page_no || '_YEAR).');
+            END IF;
             IF l_use_dr <> 'N' AND (l_item_fd IS NULL OR l_item_td IS NULL) THEN
                 RAISE_APPLICATION_ERROR(-20400, 'Target Item Names for both From Date and To Date are required.');
             END IF;
@@ -1383,9 +1406,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
                 report_code, report_name, description, rep_typ, sl, status,
                 show_in_dashboard, com_id, icon_class, badge_color,
                 target_type, page_no, report_url, open_mode, extra_request,
-                use_single_date, use_year_month, use_date_range, use_year_range,
+                use_single_date, use_year_month, use_year, use_date_range, use_year_range,
                 use_location, use_department, use_employee, use_category,
-                item_single_date, item_year_month, item_from_date, item_to_date,
+                item_single_date, item_year_month, item_year, item_from_date, item_to_date,
                 item_from_year, item_to_year, item_location, item_department,
                 item_employee, item_category,
                 ent_by, ent_date
@@ -1393,9 +1416,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
                 l_code, l_name, l_desc, l_rep_typ, l_sl, l_status,
                 l_show_dash, l_com_id, l_icon_class, l_badge_color,
                 l_target_type, l_page_no, l_report_url, l_open_mode, l_extra_request,
-                l_use_sd, l_use_ym, l_use_dr, l_use_yr,
+                l_use_sd, l_use_ym, l_use_y, l_use_dr, l_use_yr,
                 l_use_loc, l_use_dept, l_use_emp, l_use_cat,
-                l_item_sd, l_item_ym, l_item_fd, l_item_td,
+                l_item_sd, l_item_ym, l_item_y, l_item_fd, l_item_td,
                 l_item_fy, l_item_ty, l_item_loc, l_item_dept,
                 l_item_emp, l_item_cat,
                 p_actor_id, SYSDATE
@@ -1419,6 +1442,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
                    extra_request     = l_extra_request,
                    use_single_date   = l_use_sd,
                    use_year_month    = l_use_ym,
+                   use_year          = l_use_y,
                    use_date_range    = l_use_dr,
                    use_year_range    = l_use_yr,
                    use_location      = l_use_loc,
@@ -1427,6 +1451,7 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
                    use_category      = l_use_cat,
                    item_single_date  = l_item_sd,
                    item_year_month   = l_item_ym,
+                   item_year         = l_item_y,
                    item_from_date    = l_item_fd,
                    item_to_date      = l_item_td,
                    item_from_year    = l_item_fy,
@@ -1556,9 +1581,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             report_code, report_name, description, rep_typ, sl, status,
             show_in_dashboard, com_id, icon_class, badge_color,
             target_type, page_no, report_url, open_mode, extra_request,
-            use_single_date, use_year_month, use_date_range, use_year_range,
+            use_single_date, use_year_month, use_year, use_date_range, use_year_range,
             use_location, use_department, use_employee, use_category,
-            item_single_date, item_year_month, item_from_date, item_to_date,
+            item_single_date, item_year_month, item_year, item_from_date, item_to_date,
             item_from_year, item_to_year, item_location, item_department,
             item_employee, item_category,
             ent_by, ent_date
@@ -1567,9 +1592,9 @@ CREATE OR REPLACE PACKAGE BODY PKG_REPORT_DASHBOARD AS
             NVL(l_src.sl, 100) + 1, 'I',
             l_src.show_in_dashboard, l_src.com_id, l_src.icon_class, l_src.badge_color,
             l_src.target_type, l_src.page_no, l_src.report_url, l_src.open_mode, l_src.extra_request,
-            l_src.use_single_date, l_src.use_year_month, l_src.use_date_range, l_src.use_year_range,
+            l_src.use_single_date, l_src.use_year_month, l_src.use_year, l_src.use_date_range, l_src.use_year_range,
             l_src.use_location, l_src.use_department, l_src.use_employee, l_src.use_category,
-            l_src.item_single_date, l_src.item_year_month, l_src.item_from_date, l_src.item_to_date,
+            l_src.item_single_date, l_src.item_year_month, l_src.item_year, l_src.item_from_date, l_src.item_to_date,
             l_src.item_from_year, l_src.item_to_year, l_src.item_location, l_src.item_department,
             l_src.item_employee, l_src.item_category,
             p_actor_id, SYSDATE

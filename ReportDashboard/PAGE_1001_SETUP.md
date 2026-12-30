@@ -63,7 +63,7 @@ Re-run [02_pkg_report_dashboard.sql](02_pkg_report_dashboard.sql) (or `@00_insta
 - **Page 1003 (Report Entry & Parameter Builder):**
   - Clean 2-column studio with a **Live Dashboard Card Preview** on the right that updates as you type or pick icons/colors.
   - Visual **Color Swatch Picker** & **18-icon Font APEX Picker** (plus custom `fa-*` support).
-  - **Target Type Switch** (`Oracle APEX Page` vs `External / Jasper URL` with clickable `{SINGLE_DATE}`, `{FROM_DATE}`, `{YEAR_MONTH}`, `{COM_ID}` placeholder chips).
-  - **Visual 8-Parameter Toggle Matrix** (`Hidden / Optional / Required`) that dynamically reveals target `ITEM_*` inputs + **1-click `Auto-Fill Item Names`** button (`P<PageNo>_*`).
+  - **Target Type Switch** (`Oracle APEX Page` vs `External / Jasper URL` with clickable `{SINGLE_DATE}`, `{FROM_DATE}`, `{YEAR_MONTH}`, `{YEAR}`, `{COM_ID}` placeholder chips).
+  - **Visual 9-Parameter Toggle Matrix** (`Hidden / Optional / Required`, including `Year (YYYY)`) that dynamically reveals target `ITEM_*` inputs + **1-click `Auto-Fill Item Names`** button (`P<PageNo>_*`).
   - **Quick User Group Access** pill chips right on the form so newly created reports can be granted to HR / Payroll / Admin in the same save (with full matrix & Employee Allow/Deny overrides on Page 1002).
   - **AJAX Save** (`Create Report` / `Save Changes`, `Save & List`, `Save & New`) with client + server validation.

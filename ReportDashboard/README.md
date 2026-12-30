@@ -125,7 +125,7 @@ In **Shared Components → Security Attributes → Browser Security**:
    - `GET_FILTER_OPTIONS`
 
 ### Pages 1001 & 1003 — Modern Report Master & Report Builder
-Follow [PAGE_1001_SETUP.md](PAGE_1001_SETUP.md) to wire **Page 1001** (Report List with live search, AJAX Active/Inactive switch, Duplicate, Delete) and **Page 1003** (Modern Report Builder with Live Card Preview, Icon/Color Pickers, Visual 8-Parameter Matrix + Auto-Fill, Quick Group Grants, and AJAX Save).
+Follow [PAGE_1001_SETUP.md](PAGE_1001_SETUP.md) to wire **Page 1001** (Report List with live search, AJAX Active/Inactive switch, Duplicate, Delete) and **Page 1003** (Modern Report Builder with Live Card Preview, Icon/Color Pickers, Visual 9-Parameter Matrix + Auto-Fill, Quick Group Grants, and AJAX Save).
 
 ### Page 1002 — Modern Report & Dashboard Permission Manager
 Follow [PAGE_1002_SETUP.md](PAGE_1002_SETUP.md) to wire **Page 1002** (4-tab AJAX Permission Manager: Group Matrix + Copy, Employee Allow/Deny Overrides with validity dates, Dashboard Visibility Control, and Effective Permission Simulator with 1-click Quick Overrides).

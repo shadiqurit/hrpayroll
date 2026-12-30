@@ -30,6 +30,7 @@ DECLARE
     l_recent_count  PLS_INTEGER := 0;
     l_curr_ym       VARCHAR2(6) := TO_CHAR(SYSDATE, 'YYYYMM');
     l_curr_yr       NUMBER      := EXTRACT(YEAR FROM SYSDATE);
+    l_min_yr        NUMBER      := EXTRACT(YEAR FROM SYSDATE) - 15;
 
     l_admin_rep_url  VARCHAR2(1000);
     l_admin_perm_url VARCHAR2(1000);
@@ -106,6 +107,15 @@ BEGIN
     EXCEPTION
         WHEN NO_DATA_FOUND THEN
             NULL;
+    END;
+
+    -- Earliest log year (at least 10 years back, extending to earliest leave data)
+    BEGIN
+        SELECT GREATEST(2000, LEAST(l_curr_yr - 10,
+                 NVL((SELECT MIN(allocation_year) FROM leave_allocation WHERE allocation_year BETWEEN 2000 AND l_curr_yr), l_curr_yr),
+                 NVL((SELECT MIN(consum_year) FROM leave_consumption WHERE consum_year BETWEEN 2000 AND l_curr_yr), l_curr_yr)))
+          INTO l_min_yr FROM DUAL;
+    EXCEPTION WHEN OTHERS THEN l_min_yr := l_curr_yr - 15;
     END;
 
     IF l_com_id IS NOT NULL THEN
@@ -328,6 +338,7 @@ BEGIN
             BEGIN
                 l_pills := badge_pill(r.use_single_date, 'Date')
                         || badge_pill(r.use_year_month,  'Month')
+                        || badge_pill(r.use_year,        'Year')
                         || badge_pill(r.use_date_range,  'Date Range')
                         || badge_pill(r.use_year_range,  'Year Range')
                         || badge_pill(r.use_location,    'Location')
@@ -348,6 +359,7 @@ BEGIN
                   || ' data-use-sd="'      || r.use_single_date || '"'
                   || ' data-use-dr="'      || r.use_date_range || '"'
                   || ' data-use-ym="'      || r.use_year_month || '"'
+                  || ' data-use-y="'       || r.use_year || '"'
                   || ' data-use-yr="'      || r.use_year_range || '"'
                   || ' data-use-loc="'     || r.use_location || '"'
                   || ' data-use-dept="'    || r.use_department || '"'
@@ -446,13 +458,20 @@ BEGIN
     p('        </div>');
     p('      </div>');
 
+    -- Shared Filter: Single Year (every year log)
+    p('<div class="rd-field is-hidden" id="rdFieldY"><label class="rd-label" for="rdYear"><span>Year<span class="rd-req-star" id="rdReqY" style="display:none">*</span></span></label><select id="rdYear" class="rd-select"><option value="">-- Select Year --</option>');
+    FOR y IN REVERSE l_min_yr .. (l_curr_yr + 1) LOOP
+        p('<option value="' || y || '"' || CASE WHEN y = l_curr_yr THEN ' selected' END || '>' || y || '</option>');
+    END LOOP;
+    p('</select></div>');
+
     -- Shared Filter: Year Range
     p('      <div class="rd-field is-hidden" id="rdFieldYR">');
     p('        <div class="rd-field-row">');
     p('          <div class="rd-field">');
     p('            <label class="rd-label" for="rdFromYear"><span>From Year<span class="rd-req-star" id="rdReqFY" style="display:none">*</span></span></label>');
     p('            <select id="rdFromYear" class="rd-select"><option value="">All</option>');
-    FOR y IN REVERSE (l_curr_yr - 10) .. (l_curr_yr + 1) LOOP
+    FOR y IN REVERSE l_min_yr .. (l_curr_yr + 1) LOOP
         p('              <option value="' || y || '">' || y || '</option>');
     END LOOP;
     p('            </select>');
@@ -460,7 +479,7 @@ BEGIN
     p('          <div class="rd-field">');
     p('            <label class="rd-label" for="rdToYear"><span>To Year<span class="rd-req-star" id="rdReqTY" style="display:none">*</span></span></label>');
     p('            <select id="rdToYear" class="rd-select"><option value="">All</option>');
-    FOR y IN REVERSE (l_curr_yr - 10) .. (l_curr_yr + 1) LOOP
+    FOR y IN REVERSE l_min_yr .. (l_curr_yr + 1) LOOP
         p('              <option value="' || y || '">' || y || '</option>');
     END LOOP;
     p('            </select>');

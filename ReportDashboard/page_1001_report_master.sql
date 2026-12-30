@@ -160,6 +160,7 @@ BEGIN
         BEGIN
             l_chips := param_chip(r.use_single_date, 'Date')
                     || param_chip(r.use_year_month,  'Month')
+                    || param_chip(r.use_year,        'Year')
                     || param_chip(r.use_date_range,  'Date Range')
                     || param_chip(r.use_year_range,  'Year Range')
                     || param_chip(r.use_location,    'Location')

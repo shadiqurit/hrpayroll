@@ -84,6 +84,7 @@ BEGIN
     add_col_if_missing('REPORTS', 'USE_SINGLE_DATE',   'VARCHAR2(1 BYTE) DEFAULT ''N''');
     add_col_if_missing('REPORTS', 'USE_DATE_RANGE',    'VARCHAR2(1 BYTE) DEFAULT ''N''');
     add_col_if_missing('REPORTS', 'USE_YEAR_MONTH',    'VARCHAR2(1 BYTE) DEFAULT ''N''');
+    add_col_if_missing('REPORTS', 'USE_YEAR',          'VARCHAR2(1 BYTE) DEFAULT ''N''');
     add_col_if_missing('REPORTS', 'USE_YEAR_RANGE',    'VARCHAR2(1 BYTE) DEFAULT ''N''');
     add_col_if_missing('REPORTS', 'USE_LOCATION',      'VARCHAR2(1 BYTE) DEFAULT ''N''');
     add_col_if_missing('REPORTS', 'USE_DEPARTMENT',    'VARCHAR2(1 BYTE) DEFAULT ''N''');
@@ -95,6 +96,7 @@ BEGIN
     add_col_if_missing('REPORTS', 'ITEM_FROM_DATE',    'VARCHAR2(60 BYTE)');
     add_col_if_missing('REPORTS', 'ITEM_TO_DATE',      'VARCHAR2(60 BYTE)');
     add_col_if_missing('REPORTS', 'ITEM_YEAR_MONTH',   'VARCHAR2(60 BYTE)');
+    add_col_if_missing('REPORTS', 'ITEM_YEAR',         'VARCHAR2(60 BYTE)');
     add_col_if_missing('REPORTS', 'ITEM_FROM_YEAR',    'VARCHAR2(60 BYTE)');
     add_col_if_missing('REPORTS', 'ITEM_TO_YEAR',      'VARCHAR2(60 BYTE)');
     add_col_if_missing('REPORTS', 'ITEM_LOCATION',     'VARCHAR2(60 BYTE)');
@@ -409,6 +411,7 @@ SELECT r.report_id,
        NVL(r.use_single_date, 'N')                  AS use_single_date,
        NVL(r.use_date_range,  'N')                  AS use_date_range,
        NVL(r.use_year_month,  'N')                  AS use_year_month,
+       NVL(r.use_year,        'N')                  AS use_year,
        NVL(r.use_year_range,  'N')                  AS use_year_range,
        NVL(r.use_location,    'N')                  AS use_location,
        NVL(r.use_department,  'N')                  AS use_department,
@@ -418,6 +421,7 @@ SELECT r.report_id,
        r.item_from_date,
        r.item_to_date,
        r.item_year_month,
+       r.item_year,
        r.item_from_year,
        r.item_to_year,
        r.item_location,

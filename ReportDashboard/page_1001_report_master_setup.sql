@@ -1,5 +1,14 @@
 -- ============================================================================
--- Oracle APEX Page 1001 - Report Master Setup (Admin Page)
+-- [LEGACY / NOT NEEDED] — Superseded by Modern PL/SQL Dynamic Content Pages
+-- Do NOT use this file for modern Report Dashboard setups.
+-- Use instead:
+--   - Page 1001: page_1001_report_master.sql (+ inline.css, functions.js,
+--                on_load.js, ajax_callbacks.sql)
+--   - Page 1003: page_1003_report_entry.sql  (+ inline.css, functions.js,
+--                on_load.js, ajax_callbacks.sql)
+--   - Guide    : PAGE_1001_SETUP.md
+-- ============================================================================
+-- Oracle APEX Page 1001 - Legacy IR + Form Report Master Setup (Archived)
 -- Authorization Scheme: IS_REPORT_ADMIN (pkg_report_dashboard.is_report_admin_bool(:USER_ID))
 -- Purpose: Maintain REPORTS catalog, APEX page/URL targets, UI icon/color,
 --          and shared parameter mappings (Hidden / Optional / Required).
@@ -36,6 +45,7 @@ SELECT r.report_id,
        LTRIM(
            CASE WHEN NVL(r.use_single_date,'N') <> 'N' THEN ', Date('   || r.use_single_date || ')' END ||
            CASE WHEN NVL(r.use_year_month, 'N') <> 'N' THEN ', Month('  || r.use_year_month || ')' END ||
+           CASE WHEN NVL(r.use_year,       'N') <> 'N' THEN ', Year('   || r.use_year       || ')' END ||
            CASE WHEN NVL(r.use_date_range, 'N') <> 'N' THEN ', Dates('  || r.use_date_range || ')' END ||
            CASE WHEN NVL(r.use_year_range, 'N') <> 'N' THEN ', Years('  || r.use_year_range || ')' END ||
            CASE WHEN NVL(r.use_location,   'N') <> 'N' THEN ', Loc('    || r.use_location   || ')' END ||

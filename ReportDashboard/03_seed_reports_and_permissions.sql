@@ -25,6 +25,7 @@ DECLARE
         p_use_single_date IN VARCHAR2 DEFAULT 'N',
         p_use_date_range  IN VARCHAR2 DEFAULT 'N',
         p_use_year_month  IN VARCHAR2 DEFAULT 'N',
+        p_use_year        IN VARCHAR2 DEFAULT 'N',
         p_use_year_range  IN VARCHAR2 DEFAULT 'N',
         p_use_location    IN VARCHAR2 DEFAULT 'N',
         p_use_department  IN VARCHAR2 DEFAULT 'N',
@@ -34,6 +35,7 @@ DECLARE
         p_item_from_date  IN VARCHAR2 DEFAULT NULL,
         p_item_to_date    IN VARCHAR2 DEFAULT NULL,
         p_item_year_month IN VARCHAR2 DEFAULT NULL,
+        p_item_year       IN VARCHAR2 DEFAULT NULL,
         p_item_from_year  IN VARCHAR2 DEFAULT NULL,
         p_item_to_year    IN VARCHAR2 DEFAULT NULL,
         p_item_location   IN VARCHAR2 DEFAULT NULL,
@@ -61,6 +63,7 @@ DECLARE
                 t.use_single_date   = p_use_single_date,
                 t.use_date_range    = p_use_date_range,
                 t.use_year_month    = p_use_year_month,
+                t.use_year          = p_use_year,
                 t.use_year_range    = p_use_year_range,
                 t.use_location      = p_use_location,
                 t.use_department    = p_use_department,
@@ -70,6 +73,7 @@ DECLARE
                 t.item_from_date    = p_item_from_date,
                 t.item_to_date      = p_item_to_date,
                 t.item_year_month   = p_item_year_month,
+                t.item_year         = p_item_year,
                 t.item_from_year    = p_item_from_year,
                 t.item_to_year      = p_item_to_year,
                 t.item_location     = p_item_location,
@@ -82,20 +86,20 @@ DECLARE
                 report_code, report_name, description, rep_typ, sl, status,
                 icon_class, badge_color, target_type, page_no, open_mode,
                 show_in_dashboard,
-                use_single_date, use_date_range, use_year_month, use_year_range,
+                use_single_date, use_date_range, use_year_month, use_year, use_year_range,
                 use_location, use_department, use_employee, use_category,
                 item_single_date, item_from_date, item_to_date, item_year_month,
-                item_from_year, item_to_year,
+                item_year, item_from_year, item_to_year,
                 item_location, item_department, item_employee, item_category,
                 ent_date
             ) VALUES (
                 s.report_code, p_name, p_desc, p_typ, p_sl, 'A',
                 p_icon, p_color, 'APEX_PAGE', p_page_no, p_open_mode,
                 'Y',
-                p_use_single_date, p_use_date_range, p_use_year_month, p_use_year_range,
+                p_use_single_date, p_use_date_range, p_use_year_month, p_use_year, p_use_year_range,
                 p_use_location, p_use_department, p_use_employee, p_use_category,
                 p_item_single_date, p_item_from_date, p_item_to_date, p_item_year_month,
-                p_item_from_year, p_item_to_year,
+                p_item_year, p_item_from_year, p_item_to_year,
                 p_item_location, p_item_department, p_item_employee, p_item_category,
                 SYSDATE
             );
@@ -370,13 +374,17 @@ BEGIN
     upsert_report(
         p_code            => 'LV_SICK_LEAVE_NON_OFFICER',
         p_name            => 'Sick Leave Status for Non-Officer',
-        p_desc            => 'Sick Leave (SL) allocation, consumption, and remaining balance status for non-officer employees.',
+        p_desc            => 'Department and year-wise Sick Leave (SL) acquired, taken, and available balance log for non-officer employees (Grades 15-20).',
         p_typ             => 'LEAVE',
         p_sl              => 180,
         p_icon            => 'fa-medkit',
         p_color           => 'rose',
         p_page_no         => 451,
-        p_open_mode       => 'PREVIEW'
+        p_open_mode       => 'PREVIEW',
+        p_use_year        => 'R',
+        p_use_department  => 'O',
+        p_item_year       => 'P451_YEAR',
+        p_item_department => 'P451_DEPARTMENT'
     );
 
     --------------------------------------------------------------------------

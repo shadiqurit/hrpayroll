@@ -117,6 +117,7 @@ BEGIN
         l_rec.open_mode         := 'PREVIEW';
         l_rec.use_single_date   := 'N';
         l_rec.use_year_month    := 'N';
+        l_rec.use_year          := 'N';
         l_rec.use_date_range    := 'N';
         l_rec.use_year_range    := 'N';
         l_rec.use_location      := 'N';
@@ -248,7 +249,7 @@ BEGIN
     p('          <input type="text" id="reReportUrl" class="re-input re-mono" maxlength="1000" value="' || ha(l_rec.report_url) || '" placeholder="https://server/report?dt={SINGLE_DATE}&amp;com={COM_ID}">');
     p('          <div class="re-ph-bar"><span>Insert placeholder:</span>');
     FOR ph IN (
-        SELECT column_value AS tag FROM TABLE(SYS.ODCIVARCHAR2LIST('{SINGLE_DATE}','{FROM_DATE}','{TO_DATE}','{YEAR_MONTH}','{LOCATION}','{DEPARTMENT}','{EMPLOYEE}','{COM_ID}'))
+        SELECT column_value AS tag FROM TABLE(SYS.ODCIVARCHAR2LIST('{SINGLE_DATE}','{FROM_DATE}','{TO_DATE}','{YEAR_MONTH}','{YEAR}','{LOCATION}','{DEPARTMENT}','{EMPLOYEE}','{COM_ID}'))
     ) LOOP
         p('            <button type="button" class="re-ph-chip" data-tag="' || ph.tag || '">' || ph.tag || '</button>');
     END LOOP;
@@ -268,6 +269,7 @@ BEGIN
 
     render_param_row('sd',   'Single Date',              'Best for daily reports (e.g. Daily Attendance Status Page 445)', l_rec.use_single_date, 'reItemSd',   l_rec.item_single_date, 'P445_ATT_DATE');
     render_param_row('ym',   'Year Month (YYYYMM)',      'Best for monthly summaries (e.g. Monthly Attendance Page 435)', l_rec.use_year_month,  'reItemYm',   l_rec.item_year_month,  'P435_YEAR_MONTH');
+    render_param_row('y',    'Year (YYYY)',              'Single-year historical logs (e.g. Sick Leave Status Page 451)', l_rec.use_year,        'reItemY',    l_rec.item_year,        'P451_YEAR');
     render_param_row('dr',   'Date Range (From / To)',   'Period reports with From Date & To Date presets',               l_rec.use_date_range,  'reItemFd',   l_rec.item_from_date,   'P438_FROM_DATE', 'reItemTd', l_rec.item_to_date, 'P438_TO_DATE');
     render_param_row('yr',   'Year Range (From / To)',   'Multi-year summary reports (e.g. Leave Yearly Summary P434)',   l_rec.use_year_range,  'reItemFy',   l_rec.item_from_year,   'P434_FROM_YEAR', 'reItemTy', l_rec.item_to_year, 'P434_TO_YEAR');
     render_param_row('loc',  'Location / Branch',        'Company-scoped BRANCH_DEPO selector (cascades to Dept & Emp)',  l_rec.use_location,    'reItemLoc',  l_rec.item_location,    'P438_LOCATION');

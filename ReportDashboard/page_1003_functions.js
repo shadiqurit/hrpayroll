@@ -9,6 +9,7 @@ window.HRReportEntry = (function () {
   var PARAM_META = [
     { key: 'sd',   label: 'Date',       item1: 'reItemSd',   def1: 'ATT_DATE' },
     { key: 'ym',   label: 'Month',      item1: 'reItemYm',   def1: 'YEAR_MONTH' },
+    { key: 'y',    label: 'Year',       item1: 'reItemY',    def1: 'YEAR' },
     { key: 'dr',   label: 'Date Range', item1: 'reItemFd',   def1: 'FROM_DATE', item2: 'reItemTd', def2: 'TO_DATE' },
     { key: 'yr',   label: 'Year Range', item1: 'reItemFy',   def1: 'FROM_YEAR', item2: 'reItemTy', def2: 'TO_YEAR' },
     { key: 'loc',  label: 'Location',   item1: 'reItemLoc',  def1: 'LOCATION' },
@@ -244,6 +245,7 @@ window.HRReportEntry = (function () {
         extraRequest:    val('reExtraReq'),
         useSingleDate:   getParamMode('sd'),
         useYearMonth:    getParamMode('ym'),
+        useYear:         getParamMode('y'),
         useDateRange:    getParamMode('dr'),
         useYearRange:    getParamMode('yr'),
         useLocation:     getParamMode('loc'),
@@ -252,6 +254,7 @@ window.HRReportEntry = (function () {
         useCategory:     getParamMode('cat'),
         itemSingleDate:  val('reItemSd').toUpperCase(),
         itemYearMonth:   val('reItemYm').toUpperCase(),
+        itemYear:        val('reItemY').toUpperCase(),
         itemFromDate:    val('reItemFd').toUpperCase(),
         itemToDate:      val('reItemTd').toUpperCase(),
         itemFromYear:    val('reItemFy').toUpperCase(),
