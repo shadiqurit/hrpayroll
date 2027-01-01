@@ -62,8 +62,12 @@ start-year allocation. RP recommendation and HRD recording do not post.
   `EMPLOYEES.STATUS = 1`), then a unique cross-company active HOD for the
   department, and falling back to the applicant's active RP if that person holds
   active `DEPT_HEAD` in `V_LEAVE_ROLES`.
-- Plant Head, MD, HRD: existing `V_LEAVE_ROLES`, using active company roles
-  `PLANT_HEAD`, `MANAGING_DIRECTOR`, `LEAVE_RECORD`.
+- Plant Head, MD, HRD: existing `V_LEAVE_ROLES`, using active roles
+  `PLANT_HEAD`, `MANAGING_DIRECTOR`, `LEAVE_RECORD`. A company-specific
+  assignment (`COMPANY_ID = applicant COM_ID`) applies only to that company and
+  takes precedence; a global assignment (`COMPANY_ID IS NULL`, when no company
+  is selected) applies to all companies that do not have a company-specific
+  active assignment for that role.
 
 The supplied HOD table definition is saved in `Table/hod.sql` as a reference;
 the approval installer does not recreate or modify it. Inactive and null-status

@@ -432,5 +432,29 @@ db.exec(`
 `);
 assert.throws(() => reverseConsumption(505, 1, 105), /-20838/);
 
+// 12. Global LEAVE_RECORD (company_id IS NULL) works when no company-specific role exists,
+//     and is overridden when a company-specific LEAVE_RECORD is assigned.
+db.exec(`
+    DELETE FROM v_leave_roles;
+    INSERT INTO employees VALUES (106, 'IPI-106', 'Global', 'HRD', 2, 1);
+    INSERT INTO v_leave_roles VALUES (NULL, 'LEAVE_RECORD', 106, 'Y');
+    INSERT INTO leave_request (leave_id, empid, leave_type, leave_balance, leave_taken,
+        l_start_date, l_end_date, proposed_days, leave_purpose, leave_status, request_status)
+    VALUES (506, 10, '2', 8, 2, '2099-11-01', '2099-11-02', 2, 'Global HRD test', 'A', 'A');
+    INSERT INTO leave_app_history (id, leave_id, approver_level, approver_id, approval_status, com_id)
+    VALUES (11, 506, 'HOD', 102, 'APPROVED', 1), (12, 506, 'LEAVE_RECORD', 106, 'PENDING', 1);
+    INSERT INTO leave_consumption (leave_id, empid, leave_type_id, consumed_days, start_date, end_date, ent_by, com_id, consum_year)
+    VALUES (506, 10, 2, 2, '2099-11-01', '2099-11-02', 102, 1, 2099);
+`);
+assert.deepEqual(reclassify(506, 1, 106, '6'), { changed: 1, oldCode: 'CL', newCode: 'LWP' }, 'Global HRD can reclassify for company without specific override');
+// Adding a company-specific LEAVE_RECORD for COM_ID 1 blocks the global HRD for COM_ID 1
+db.exec("INSERT INTO v_leave_roles VALUES (1, 'LEAVE_RECORD', 105, 'Y');");
+assert.throws(() => reclassify(506, 1, 106, '2'), /-20839/, 'Company-specific LEAVE_RECORD overrides global HRD in RECLASSIFY');
+assert.throws(() => reverseConsumption(506, 1, 106), /-20839/, 'Company-specific LEAVE_RECORD overrides global HRD in REVERSE');
+// Removing the company-specific override restores global HRD access for REVERSE
+db.exec("DELETE FROM v_leave_roles WHERE company_id = 1;");
+reverseConsumption(506, 1, 106);
+assert.equal(db.prepare('SELECT COUNT(*) AS n FROM leave_consumption WHERE leave_id=506').get().n, 0, 'Global HRD can reverse consumption when no company-specific override exists');
+
 db.close();
 console.log('PASS: HRD leave type reclassification & HRD rejection (LOV with live balance, default lookup, paid->paid, paid->unpaid LWP, unpaid->paid, HRD reject reversing paid/unpaid/EC consumption and restoring balances, rollback, EC/unauthorized/manual-duplicate blocks, audit preservation). Oracle PL/SQL execution remains unverified.');

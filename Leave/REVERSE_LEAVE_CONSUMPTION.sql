@@ -37,12 +37,18 @@ BEGIN
         RAISE_APPLICATION_ERROR(-20804, 'An active authenticated HRD employee is required.');
     END IF;
 
-    -- Actor must be the company's active LEAVE_RECORD role holder and assigned on this request.
-    SELECT COUNT(*) INTO l_count FROM v_leave_roles
-     WHERE company_id = p_company_id
-       AND UPPER(TRIM(role_code)) = 'LEAVE_RECORD'
-       AND UPPER(TRIM(active_yn)) = 'Y'
-       AND id = p_actor_id;
+    -- Actor must be the effective active LEAVE_RECORD role holder (company-specific
+    -- if configured for p_company_id, otherwise global company_id IS NULL) and assigned on this request.
+    SELECT COUNT(*) INTO l_count FROM v_leave_roles r
+     WHERE UPPER(TRIM(r.role_code)) = 'LEAVE_RECORD'
+       AND UPPER(TRIM(r.active_yn)) = 'Y'
+       AND r.id = p_actor_id
+       AND (r.company_id = p_company_id
+            OR (r.company_id IS NULL AND NOT EXISTS (
+                SELECT 1 FROM v_leave_roles local_r
+                 WHERE local_r.company_id = p_company_id
+                   AND UPPER(TRIM(local_r.role_code)) = 'LEAVE_RECORD'
+                   AND UPPER(TRIM(local_r.active_yn)) = 'Y')));
     IF l_count <> 1 THEN
         RAISE_APPLICATION_ERROR(-20839, 'Only the assigned active HRD recorder can reject an approved leave.');
     END IF;

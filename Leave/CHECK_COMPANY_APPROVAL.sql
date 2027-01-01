@@ -18,15 +18,22 @@ SELECT name, type, line, position, text FROM user_errors
        'REVERSE_LEAVE_CONSUMPTION')
  ORDER BY name, type, sequence;
 
--- HRD is required. Plant Head/MD are optional sources, but cannot be duplicated.
+-- HRD is required (company-specific or global company_id IS NULL).
+-- Plant Head/MD are optional sources, but cannot be duplicated per company scope.
 -- Each applicant must have at least one eligible higher-tier final candidate.
 WITH companies AS (SELECT DISTINCT com_id FROM employees WHERE status = 1 AND com_id IS NOT NULL),
 roles AS (SELECT 'PLANT_HEAD' role_code FROM dual UNION ALL
           SELECT 'MANAGING_DIRECTOR' FROM dual UNION ALL SELECT 'LEAVE_RECORD' FROM dual)
 SELECT c.com_id, r.role_code, COUNT(v.id) AS assigned_count
   FROM companies c CROSS JOIN roles r LEFT JOIN v_leave_roles v
-    ON v.company_id = c.com_id AND UPPER(TRIM(v.role_code)) = r.role_code
+    ON UPPER(TRIM(v.role_code)) = r.role_code
    AND UPPER(TRIM(v.active_yn)) = 'Y'
+   AND (v.company_id = c.com_id
+        OR (v.company_id IS NULL AND NOT EXISTS (
+            SELECT 1 FROM v_leave_roles local_v
+             WHERE local_v.company_id = c.com_id
+               AND UPPER(TRIM(local_v.role_code)) = r.role_code
+               AND UPPER(TRIM(local_v.active_yn)) = 'Y')))
  GROUP BY c.com_id, r.role_code
 HAVING (r.role_code = 'LEAVE_RECORD' AND COUNT(v.id) <> 1)
     OR (r.role_code <> 'LEAVE_RECORD' AND COUNT(v.id) > 1);
@@ -94,7 +101,8 @@ SELECT lr.leave_id, lr.empid, h.approver_id AS unexpected_md_id
                     WHERE hd.hod_id = lr.empid AND he.status = 1
                       AND UPPER(TRIM(hd.status)) IN ('ACTIVE', '1', 'Y'))
    AND NOT EXISTS (SELECT 1 FROM v_leave_roles r
-                    WHERE r.id = lr.empid AND r.company_id = emp.com_id
+                    WHERE r.id = lr.empid
+                      AND (r.company_id = emp.com_id OR r.company_id IS NULL)
                       AND UPPER(TRIM(r.role_code)) IN ('DEPT_HEAD', 'PLANT_HEAD')
                       AND UPPER(TRIM(r.active_yn)) = 'Y')
    AND NOT EXISTS (SELECT 1 FROM emp_rp rp
@@ -103,7 +111,7 @@ SELECT lr.leave_id, lr.empid, h.approver_id AS unexpected_md_id
                       AND rp.rep_person_id = h.approver_id)
    AND (
        EXISTS (SELECT 1 FROM v_leave_roles r
-                WHERE r.company_id = emp.com_id
+                WHERE (r.company_id = emp.com_id OR r.company_id IS NULL)
                   AND UPPER(TRIM(r.role_code)) = 'PLANT_HEAD'
                   AND UPPER(TRIM(r.active_yn)) = 'Y')
        OR (emp.com_id <> 3 AND EXISTS (

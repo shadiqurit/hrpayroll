@@ -240,5 +240,28 @@ assert.equal(db.prepare(sameCoHodSQL).get({ dept_id: 30, company_id: 2 }), undef
 assert.equal(db.prepare(crossCoHodSQL).get({ dept_id: 30 }).hod_id, 402, 'Unique cross-company HOD found for COM_ID 2 dept 30');
 assert.equal(Object.values(db.prepare(vDeptHeadSQL).get({ empid: 502, company_id: 2 }))[0], 1, 'V_LEAVE_ROLES DEPT_HEAD fallback recognized');
 
+// Verify extracted role_employee SQL supports global (company_id IS NULL) fallback and company-specific override.
+const roleEmpSQL = oracleQuery(source.match(/SELECT r\.id INTO l_id FROM v_leave_roles r[\s\S]*?;/)[0])
+    .replace(/\s+INTO l_id\s+/, ' ').replace(/\bp_company_id\b/g, ':company_id').replace(/\bp_role\b/g, ':role');
+db.exec(`
+    DELETE FROM v_leave_roles;
+    INSERT INTO v_leave_roles VALUES
+        (206, NULL, 'LEAVE_RECORD', 'Y'),
+        (306, 3,    'LEAVE_RECORD', 'Y'),
+        (304, 3,    'PLANT_HEAD',   'Y'),
+        (205, NULL, 'MANAGING_DIRECTOR', 'Y'),
+        (502, NULL, 'DEPT_HEAD', 'Y');
+`);
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 1, role: 'LEAVE_RECORD' }).map(r => r.id), [206], 'Global LEAVE_RECORD applies when company has no specific row');
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 2, role: 'LEAVE_RECORD' }).map(r => r.id), [206], 'Global LEAVE_RECORD applies to all companies without override');
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 3, role: 'LEAVE_RECORD' }).map(r => r.id), [306], 'Company-specific LEAVE_RECORD overrides global row for COM_ID 3 only');
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 1, role: 'PLANT_HEAD' }).map(r => r.id), [], 'Company-specific PLANT_HEAD for COM_ID 3 does not leak to COM_ID 1');
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 3, role: 'PLANT_HEAD' }).map(r => r.id), [304], 'Company-specific PLANT_HEAD matches COM_ID 3');
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 1, role: 'MANAGING_DIRECTOR' }).map(r => r.id), [205], 'Global MD applies to COM_ID 1');
+assert.equal(Object.values(db.prepare(vDeptHeadSQL).get({ empid: 502, company_id: 1 }))[0], 1, 'Global DEPT_HEAD recognized for any company');
+db.exec("INSERT INTO v_leave_roles VALUES (207, NULL, 'LEAVE_RECORD', 'Y');");
+assert.equal(db.prepare(roleEmpSQL).all({ company_id: 1, role: 'LEAVE_RECORD' }).length, 2, 'Duplicate global roles surface as TOO_MANY_ROWS');
+assert.deepEqual(db.prepare(roleEmpSQL).all({ company_id: 3, role: 'LEAVE_RECORD' }).map(r => r.id), [306], 'Company-specific override still resolves cleanly even if global duplicates exist');
+
 db.close();
 console.log(`PASS: ${cases} approval/rejection SQL paths, RP rejection, grouping validation, alternative cancellation, HRD recording, company-aware HOD lookups, Page 419 single-column pending names/roles and Approved display, invalid assignments and user isolation. Oracle PL/SQL execution remains unverified.`);

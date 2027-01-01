@@ -128,7 +128,8 @@ IS
         RETURN TO_CHAR(p_empid);
     END;
 
-    -- Private helper: Lookup company approval role from V_LEAVE_ROLES (matches PKG_LEAVE_APPROVAL)
+    -- Private helper: Lookup company approval role from V_LEAVE_ROLES (matches PKG_LEAVE_APPROVAL).
+    -- Company-specific (company_id = p_company_id) takes precedence; global (company_id IS NULL) applies to all other companies.
     FUNCTION role_employee(
         p_company_id NUMBER,
         p_role       VARCHAR2,
@@ -136,12 +137,18 @@ IS
     ) RETURN NUMBER IS
         l_id NUMBER;
     BEGIN
-        SELECT id
+        SELECT r.id
           INTO l_id
-          FROM HRMS.v_leave_roles
-         WHERE company_id = p_company_id
-           AND UPPER(TRIM(role_code)) = p_role
-           AND UPPER(TRIM(active_yn)) = 'Y';
+          FROM HRMS.v_leave_roles r
+         WHERE UPPER(TRIM(r.role_code)) = p_role
+           AND UPPER(TRIM(r.active_yn)) = 'Y'
+           AND (r.company_id = p_company_id
+                OR (r.company_id IS NULL AND NOT EXISTS (
+                    SELECT 1
+                      FROM HRMS.v_leave_roles local_r
+                     WHERE local_r.company_id = p_company_id
+                       AND UPPER(TRIM(local_r.role_code)) = p_role
+                       AND UPPER(TRIM(local_r.active_yn)) = 'Y')));
 
         IF l_id IS NULL THEN
             RAISE_APPLICATION_ERROR(-20801, 'Approval role has no employee: ' || p_role);
@@ -191,7 +198,7 @@ IS
           INTO l_count
           FROM HRMS.v_leave_roles v
          WHERE v.id = p_empid
-           AND (p_company_id IS NULL OR v.company_id = p_company_id)
+           AND (p_company_id IS NULL OR v.company_id = p_company_id OR v.company_id IS NULL)
            AND UPPER(TRIM(v.role_code)) = 'DEPT_HEAD'
            AND UPPER(TRIM(v.active_yn)) = 'Y';
 

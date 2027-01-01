@@ -44,9 +44,15 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_m_att_approval AS
                            p_required BOOLEAN DEFAULT TRUE) RETURN NUMBER IS
         l_id NUMBER;
     BEGIN
-        SELECT id INTO l_id FROM v_leave_roles
-         WHERE company_id = p_company_id AND UPPER(TRIM(role_code)) = p_role
-           AND UPPER(TRIM(active_yn)) = 'Y';
+        SELECT r.id INTO l_id FROM v_leave_roles r
+         WHERE UPPER(TRIM(r.role_code)) = p_role
+           AND UPPER(TRIM(r.active_yn)) = 'Y'
+           AND (r.company_id = p_company_id
+                OR (r.company_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM v_leave_roles local_r
+                     WHERE local_r.company_id = p_company_id
+                       AND UPPER(TRIM(local_r.role_code)) = p_role
+                       AND UPPER(TRIM(local_r.active_yn)) = 'Y')));
         IF l_id IS NULL THEN
             RAISE_APPLICATION_ERROR(-20801, 'Approval role has no employee: ' || p_role);
         END IF;

@@ -29,13 +29,24 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
     TYPE t_step IS RECORD (role_code VARCHAR2(50), employee_id NUMBER);
     TYPE t_route IS TABLE OF t_step INDEX BY PLS_INTEGER;
 
+    -- Resolve active company role from V_LEAVE_ROLES:
+    --   1) Company-specific assignment (company_id = p_company_id) takes precedence
+    --      and applies only to that company.
+    --   2) Global assignment (company_id IS NULL) applies to all companies that do
+    --      not have a company-specific active assignment for this role.
     FUNCTION role_employee(p_company_id NUMBER, p_role VARCHAR2,
                            p_required BOOLEAN DEFAULT TRUE) RETURN NUMBER IS
         l_id NUMBER;
     BEGIN
-        SELECT id INTO l_id FROM v_leave_roles
-         WHERE company_id = p_company_id AND UPPER(TRIM(role_code)) = p_role
-           AND UPPER(TRIM(active_yn)) = 'Y';
+        SELECT r.id INTO l_id FROM v_leave_roles r
+         WHERE UPPER(TRIM(r.role_code)) = p_role
+           AND UPPER(TRIM(r.active_yn)) = 'Y'
+           AND (r.company_id = p_company_id
+                OR (r.company_id IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM v_leave_roles local_r
+                     WHERE local_r.company_id = p_company_id
+                       AND UPPER(TRIM(local_r.role_code)) = p_role
+                       AND UPPER(TRIM(local_r.active_yn)) = 'Y')));
         IF l_id IS NULL THEN
             RAISE_APPLICATION_ERROR(-20801, 'Leave role has no employee: ' || p_role);
         END IF;
@@ -69,7 +80,7 @@ CREATE OR REPLACE PACKAGE BODY HRMS.pkg_leave_approval AS
         END IF;
         SELECT COUNT(*) INTO l_count FROM v_leave_roles v
          WHERE v.id = p_empid
-           AND (p_company_id IS NULL OR v.company_id = p_company_id)
+           AND (p_company_id IS NULL OR v.company_id = p_company_id OR v.company_id IS NULL)
            AND UPPER(TRIM(v.role_code)) = 'DEPT_HEAD'
            AND UPPER(TRIM(v.active_yn)) = 'Y';
         RETURN l_count > 0;

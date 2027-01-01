@@ -25,9 +25,14 @@ SELECT r.company_id, r.role_code, r.id AS hrd_employee_id,
        e.status AS employee_status
   FROM v_leave_roles r
   LEFT JOIN employees e ON e.id = r.id
- WHERE r.company_id = :G_COM_ID
-   AND UPPER(TRIM(r.role_code)) = 'LEAVE_RECORD'
-   AND UPPER(TRIM(r.active_yn)) = 'Y';
+ WHERE UPPER(TRIM(r.role_code)) = 'LEAVE_RECORD'
+   AND UPPER(TRIM(r.active_yn)) = 'Y'
+   AND (r.company_id = :G_COM_ID
+        OR (r.company_id IS NULL AND NOT EXISTS (
+            SELECT 1 FROM v_leave_roles local_r
+             WHERE local_r.company_id = :G_COM_ID
+               AND UPPER(TRIM(local_r.role_code)) = 'LEAVE_RECORD'
+               AND UPPER(TRIM(local_r.active_yn)) = 'Y')));
 ```
 
 SQL Workshop-এ চালালে G_COM_ID bind-এ actual company ID দিন। Employee status
